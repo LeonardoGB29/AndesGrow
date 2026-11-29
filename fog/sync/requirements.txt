@@ -1,0 +1,2 @@
+# cliente http hacia la api de la nube
+httpx>=0.27,<1

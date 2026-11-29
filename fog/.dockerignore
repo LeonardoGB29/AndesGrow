@@ -1,0 +1,12 @@
+# no enviar al contexto de construccion entornos, caches, pruebas ni datos locales
+.venv
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.ruff_cache
+tests
+.env
+**/*.pkl
+**/*.db
+**/*.db-wal
+**/*.db-shm
