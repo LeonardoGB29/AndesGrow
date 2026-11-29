@@ -1,21 +1,18 @@
+// configuracion de vite para la spa de andesgrow.
+// parametros: ninguno (vite lee este archivo al arrancar).
+// que hace: activa react y tailwind, define el alias "@" hacia src y usa base "/"
+//   para que las rutas profundas carguen sus recursos al publicarse en s3.
+// retorna: la configuracion que usan los comandos dev, build y preview.
+import { fileURLToPath, URL } from "node:url";
+
 import tailwindcss from "@tailwindcss/vite";
-import { tanstackStart } from "@tanstack/react-start/plugin/vite";
-import viteReact from "@vitejs/plugin-react";
-import { nitro } from "nitro/vite";
+import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
-import tsConfigPaths from "vite-tsconfig-paths";
 
 export default defineConfig({
-  plugins: [
-    tanstackStart({
-      server: { entry: "server" },
-    }),
-    nitro(),
-    viteReact(),
-    tailwindcss(),
-    tsConfigPaths(),
-  ],
+  base: "/",
+  plugins: [react(), tailwindcss()],
   resolve: {
-    dedupe: ["react", "react-dom", "@tanstack/react-router", "@tanstack/react-start"],
+    alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },
   },
 });
