@@ -1,0 +1,7 @@
+# entorno de desarrollo del fog: dependencias de los dos servicios mas pruebas y linter
+-r inferencia/requirements.txt
+-r sync/requirements.txt
+# boto3 solo lo usa inferencia/scripts/train.py --subir; no va en la imagen
+boto3>=1.34,<2
+pytest>=8,<9
+ruff>=0.6,<1

@@ -1,0 +1,19 @@
+# configuracion de herramientas de desarrollo del fog (ruff y pytest)
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = [".venv"]
+
+[tool.ruff.lint]
+# e/w: estilo, f: errores, i: imports, up: sintaxis moderna, b: errores comunes,
+# ann: tipado completo, d1: docstring obligatorio, sim: simplificaciones
+select = ["E", "W", "F", "I", "UP", "B", "ANN", "D1", "SIM"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["comun", "inferencia", "sync"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q -p no:cacheprovider"

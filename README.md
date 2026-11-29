@@ -1,102 +1,253 @@
 # AndesGrow
 
-Riego inteligente para cultivos de alto valor en los valles arequipeños
-(palta, vid, cítricos). Los sensores miden el estado del suelo y un modelo
-**Random Forest Regressor** decide **cuántos minutos regar y cuándo** — una
-instrucción simple, no gráficos crudos. Esa es la propuesta de valor.
+Sistema de monitoreo hídrico para parcelas agrícolas del sur del Perú (palta,
+vid y cítricos). Sensores en el suelo miden humedad, temperatura y tensión, y un
+modelo **Random Forest Regressor** decide cuántos minutos regar y cuándo. El
+agricultor recibe una decisión ("regar", "vigilar", "no regar", "revisar
+sensor"), no gráficos crudos.
 
-## Estructura (monorepo)
+El sistema es **offline-first**: en los valles la conectividad es intermitente,
+así que la decisión se toma en la parcela (fog) y la nube recibe lotes cuando
+hay internet.
 
-```
-AndesGrow/
-├── frontend/   # App TanStack Start + React (UI / dashboard). Consume la API.
-└── backend/    # API FastAPI: lee sensores + corre el modelo. El "cerebro".
-```
-
-Cada carpeta tiene su propio README con detalles.
-
-## Requisitos
-
-- **Python 3.10+** (para el backend)
-- **Bun** (para el frontend) — o `npm`, si prefieres
-- Conexión a internet la primera vez (el backend descarga clima real para entrenar)
-
----
-
-## Cómo levantar el proyecto
-
-Son **dos servicios** que corren a la vez, cada uno en su terminal.
-
-### 1. Backend (API + modelo) — terminal 1
-
-```bash
-cd backend
-
-# crear el entorno de Python e instalar dependencias (solo la primera vez)
-python3 -m venv .venv
-source .venv/bin/activate          # en Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-
-# (opcional) entrenar y ver cómo funciona el modelo
-python train.py
-
-# levantar la API en http://localhost:8000
-ANDESGROW_FAKE_SENSORS=1 uvicorn app.main:app --reload --port 8000
-```
-
-- `ANDESGROW_FAKE_SENSORS=1` usa **sensores simulados** (no necesitas la Raspberry).
-- La primera vez, el modelo se entrena solo (descarga clima real de Arequipa).
-- Verifica que funciona abriendo **http://localhost:8000/docs** (Swagger).
-
-### 2. Frontend (la app) — terminal 2
-
-```bash
-cd frontend
-
-# instalar dependencias (solo la primera vez)
-bun install
-
-# apuntar la app al backend local
-echo "VITE_API_BASE_URL=http://localhost:8000" > .env
-
-# levantar la app (normalmente en http://localhost:3000)
-bun run dev
-```
-
-Abre la URL que imprime Vite. El Dashboard mostrará la decisión real del modelo
-(ej. *"Regar 52 min"*). Si el backend no está corriendo, la app usa una
-estimación local de respaldo.
-
-> **Nota:** `frontend/.env` por defecto apunta a la Raspberry (`192.168.2.2:8000`).
-> Cámbialo a `http://localhost:8000` para probar contra el backend local.
-
----
-
-## Solución de problemas (macOS)
-
-Si el proyecto te llegó por **WhatsApp / un `.zip`**, `node_modules` viene roto
-(los enlaces no sobreviven la compresión) y macOS pone los archivos en cuarentena.
-Síntomas y arreglo:
-
-| Error al correr `bun run dev` | Causa | Arreglo |
-|-------------------------------|-------|---------|
-| `bad interpreter: /usr/bin/env: Operation not permitted` | cuarentena de macOS | `xattr -dr com.apple.quarantine .` |
-| `Cannot find module '.../node_modules/dist/node/cli.js'` | symlinks rotos por el `.zip` | `cd frontend && rm -rf node_modules && bun install` |
-
-Regla general: **nunca compartas `node_modules`** dentro de un `.zip`. Comparte
-solo el código (ya está en `.gitignore`) y que cada quien corra `bun install`.
-
----
+Proyecto de la unidad de **fog computing y serverless** del curso de Cloud
+Computing (UNSA). La pregunta que responde: cuánto se gana en latencia, ancho de
+banda, tolerancia a fallos y costo al decidir en el fog y usar serverless en la
+nube, frente a enviar todo a un backend tradicional (k3s en EC2).
 
 ## Arquitectura
 
-```
-FRONTEND (TanStack/React)  ──HTTP──►  BACKEND (FastAPI, Python)
-  UI / dashboard                       GET  /sensores      lee sensores + decide
-  consume la API                       POST /recomendacion Random Forest -> minutos
-                                       GET  /modelo        importancia de variables
-                                       (corre en la Raspberry Pi en producción)
+```mermaid
+flowchart LR
+    subgraph EDGE["Edge: 3 x ESP32"]
+        S["HL-69, DS18B20,<br/>tensiómetro MPS20N0040D + HX710B"]
+        V["LED / relé<br/>(válvula)"]
+    end
+    subgraph FOG["Fog: Raspberry Pi (Docker)"]
+        M["mosquitto"]
+        I["fog-inferencia<br/>FastAPI + Random Forest"]
+        Y["fog-sync<br/>SQLite + cola offline"]
+    end
+    subgraph CLOUD["Cloud: AWS serverless"]
+        G["API Gateway HTTP"]
+        L["Lambda ingest / estado / reporte"]
+        D[("DynamoDB")]
+        B[("S3")]
+        N["SNS"]
+        E["EventBridge"]
+        W["CloudWatch"]
+    end
+    F["Frontend<br/>React en S3"]
+
+    S -- "MQTT lectura cada 10 s" --> M
+    M --> I
+    I -- "orden de riego" --> M
+    M --> V
+    I --> Y
+    Y -- "HTTPS lote cada 60 s" --> G
+    G --> L
+    L --> D
+    L --> B
+    L --> N
+    E --> L
+    L -.-> W
+    B -- "modelo .pkl" --> Y
+    F -- "GET /estado, /historial" --> G
 ```
 
-El modelo se entrena con balance hídrico **FAO-56** y clima real de Arequipa.
-Detalles del modelo, datos y endpoints en [`backend/README.md`](backend/README.md).
+| Capa | Hardware o servicio | Componentes | Responsabilidad |
+|---|---|---|---|
+| Edge | 3 ESP32 con HL-69, DS18B20 y tensiómetro (MPS20N0040D + HX710B) | firmware PlatformIO (`edge/esp32-nodo`) | medir cada 10 s, publicar por MQTT, accionar el LED o relé según la orden |
+| Fog | 1 Raspberry Pi | `mosquitto`, `fog-inferencia`, `fog-sync` en Docker Compose | validar lecturas, decidir el riego con el Random Forest, detectar kits caídos, agregar lotes y guardarlos en una cola offline |
+| Cloud | AWS Academy Learner Lab | API Gateway HTTP, Lambda (ingest, estado, reporte), DynamoDB, S3, SNS, EventBridge, CloudWatch | recibir lotes sin duplicados, guardar estado e historial, alertar por correo, reportes diarios, versionar el modelo |
+| Frontend | sitio estático en S3 | Vite + React + TanStack Router | mostrar la decisión por parcela, gráficos de 24 h, estado de las capas y alertas |
+
+Documentación detallada:
+
+- [`docs/contrato.md`](docs/contrato.md): tópicos MQTT, esquemas JSON y rutas de la API (fuente única de verdad).
+- [`docs/arquitectura.md`](docs/arquitectura.md): explicación por capa, flujos, esquema SQLite y variables de entorno.
+- [`docs/experimentos.md`](docs/experimentos.md): procedimiento de los experimentos E1 a E6.
+
+## Estructura del repositorio
+
+```
+AndesGrow/
+├── data/dataset_suelo.csv      lecturas reales del suelo (fuente del simulador)
+├── docs/                       contrato, arquitectura, experimentos y resultados
+├── edge/esp32-nodo/            firmware del ESP32 (PlatformIO, Arduino)
+├── fog/                        docker compose: mosquitto + fog-inferencia + fog-sync
+├── cloud/                      lambdas, terraform y pruebas con moto
+├── load/                       simulador de carga y scripts de experimentos
+└── frontend/                   app web glass blanco y verde
+```
+
+## Requisitos
+
+| Para | Necesitas |
+|---|---|
+| Fog | Docker y Docker Compose (en la Raspberry Pi o en tu PC) |
+| Edge | PlatformIO (`pip install platformio`) y un cable USB |
+| Cloud | Terraform 1.5 o superior, AWS CLI y una sesión activa de AWS Academy Learner Lab |
+| Frontend | Node.js 20 o superior y npm |
+| Pruebas y experimentos | Python 3.12 (el modelo usa scikit-learn 1.6, sin wheels para 3.14) |
+
+## Cómo levantar cada capa
+
+### 1. Fog sin hardware
+
+```bash
+cd fog
+cp .env.example .env        # trae FUENTE=simulado
+docker compose up --build
+```
+
+Con `FUENTE=simulado`, `fog-inferencia` simula los tres kits (KIT_001 a
+KIT_003), publica sus lecturas por MQTT y genera órdenes. Comprobaciones:
+
+```bash
+curl http://localhost:8000/salud
+curl http://localhost:8000/kits
+docker compose exec mosquitto mosquitto_sub -t 'andesgrow/+/orden' -v
+```
+
+Para probar una lectura del contrato a mano:
+
+```bash
+docker compose exec mosquitto mosquitto_pub -q 1 -t andesgrow/KIT_001/lectura -m '{"id_kit":"KIT_001","seq":1532,"ts_envio_ms":1764370000123,"timestamp":"2026-12-01T10:15:00","VWC_20cm_%":31.4,"VWC_40cm_%":38.2,"T_soil_C":18.2,"SWT_20cm_cBar":42.0,"SWT_40cm_cBar":30.1,"temperatura_ambiente":21.5,"modo":"real"}'
+```
+
+Sin `API_URL`, el fog trabaja solo y `fog-sync` acumula los lotes en la cola.
+La API local (`/sensores?kit=`, `/recomendacion`, `/modelo`, `/kits`, `/salud`,
+`/metricas`) sigue disponible sin internet. Para desarrollar sin Docker, ver
+"Desarrollo local del fog" en [`docs/arquitectura.md`](docs/arquitectura.md).
+
+### 2. Edge (ESP32)
+
+```bash
+cd edge/esp32-nodo
+cp include/config.example.h include/config.h   # wifi, IP de la Pi, ID_KIT, pines, calibración
+pio run -t upload                              # entorno por defecto: usa MODO_SIMULADO de config.h
+pio run -e real                                # o compilar forzando modo real
+pio run -e simulado                            # o modo simulado (nodos sin sensores)
+pio device monitor                             # imprime "rtt seq=... ms=..." por cada orden
+```
+
+Cada nodo lleva su propio `ID_KIT` (KIT_001, KIT_002 o KIT_003). Con nodos
+reales, pon `FUENTE=mqtt` en `fog/.env` y recrea `fog-inferencia` para que el
+simulador interno no se mezcle con los ESP32. Cableado y calibración en
+[`edge/esp32-nodo/README.md`](edge/esp32-nodo/README.md).
+
+### 3. Cloud (AWS Learner Lab)
+
+Con las credenciales de la sesión de Learner Lab cargadas en la terminal:
+
+```bash
+cd cloud/terraform
+cp terraform.tfvars.example terraform.tfvars   # lab_role_arn, email_alertas, api_key
+terraform init
+terraform apply
+# o sin archivo de variables:
+terraform apply -var lab_role_arn=arn:aws:iam::<cuenta>:role/LabRole -var email_alertas=<correo> -var api_key=<clave>
+```
+
+Todas las Lambdas usan el rol existente `LabRole`; Terraform no crea roles IAM.
+Después del `apply`:
+
+1. Confirma la suscripción de SNS desde el correo recibido.
+2. Copia los outputs:
+   - `api_url` a `API_URL` en `fog/.env` y a `VITE_API_BASE_URL` en `frontend/.env`.
+   - la misma `api_key` a `API_KEY` en `fog/.env`.
+3. Recrea el fog: `docker compose up -d --force-recreate`.
+4. Sube el modelo para que el fog lo descargue (desde `fog/`, con su entorno de desarrollo):
+
+   ```bash
+   python -m inferencia.scripts.train --subir --bucket <bucket_datos>
+   ```
+
+Outputs disponibles: `api_url`, `frontend_url`, `bucket_datos`,
+`bucket_frontend` y `dashboard_url`. Más detalle en
+[`cloud/README.md`](cloud/README.md).
+
+### 4. Frontend
+
+Desarrollo local:
+
+```bash
+cd frontend
+npm install
+cp .env.example .env     # VITE_API_BASE_URL vacío = datos de demostración
+npm run dev
+```
+
+Sin `VITE_API_BASE_URL` la app usa datos de demostración y lo indica en
+pantalla. Despliegue al bucket del frontend:
+
+```bash
+npm run build
+aws s3 sync dist/ s3://<bucket_frontend> --delete
+```
+
+Luego abre el output `frontend_url`.
+
+### 5. Experimentos
+
+```bash
+python -m venv load/.venv
+load/.venv/Scripts/python -m pip install -r load/requirements.txt   # Linux o macOS: load/.venv/bin/python
+
+python load/simulador.py --fogs 10 --duracion 30 --intervalo 5 --mock     # prueba sin AWS
+python load/simulador.py --fogs 100 500 1000 --duracion 300 --intervalo 60  # E4 contra la nube
+python load/medir_latencia.py capturar --modo fog --n 200 --fuente mqtt --broker <ip-de-la-pi>  # E1
+python load/medir_latencia.py resumir
+python load/medir_ancho_banda.py estimar                                    # E2
+python load/costo.py                                                        # E6
+python load/graficos.py
+```
+
+Los CSV y PNG quedan en `docs/resultados/`. E3 (corte de internet) y E5 (fallo
+de un nodo) son manuales. El procedimiento completo de E1 a E6 está en
+[`docs/experimentos.md`](docs/experimentos.md). El simulador de E4 usa kits de
+prueba (KIT_901 a KIT_903) que aparecen en el estado y en las alertas, así que
+conviene correrlo al final de la sesión.
+
+| ID | Qué mide |
+|---|---|
+| E1 | latencia de decisión fog frente a nube (mediana y p95 de 200 mediciones) |
+| E2 | ahorro de ancho de banda: lecturas crudas frente a lotes de 60 s |
+| E3 | tolerancia a un corte de internet de 10 min (lotes perdidos, duplicados, resincronización) |
+| E4 | escalabilidad serverless con 100, 500 y 1000 fogs virtuales |
+| E5 | fallo de un nodo edge: tiempo hasta la alerta SNS |
+| E6 | costo mensual serverless frente a k3s en EC2 |
+
+### 6. Al terminar cada sesión de Learner Lab
+
+```bash
+cd cloud/terraform
+terraform destroy
+```
+
+## Pruebas
+
+| Capa | Comando |
+|---|---|
+| Fog | `cd fog && py -3.12 -m venv .venv && .venv/Scripts/pip install -r requirements-dev.txt && .venv/Scripts/python -m pytest` |
+| Cloud | `cd cloud && .venv/Scripts/python -m pytest` (con `requirements-dev.txt`, usa `moto`, sin AWS real) |
+| Load | `cd load && .venv/Scripts/python -m pytest` |
+| Terraform | `cd cloud/terraform && terraform fmt -check -recursive && terraform validate` |
+| Edge | `cd edge/esp32-nodo && pio run -e real -e simulado` |
+| Frontend | `cd frontend && npm run build && npm run lint` |
+
+El linter de Python es `ruff` (`ruff check .` en cada carpeta).
+
+## Créditos
+
+| Recurso | Autor | Licencia |
+|---|---|---|
+| `frontend/public/img/fondo-campo.svg` (ilustración de campo con surcos, colinas y hojas) | Equipo AndesGrow | obra propia, uso libre dentro del proyecto |
+| `frontend/public/img/icono.svg` (hoja) | Equipo AndesGrow | obra propia, uso libre dentro del proyecto |
+| Tipografía Inter Variable (`@fontsource-variable/inter`) | Rasmus Andersson | SIL Open Font License 1.1 |
+| Iconos Lucide (`lucide-react`) | Colaboradores de Lucide | ISC |
+| Clima de Arequipa (ET0 y temperatura, caché en `fog/inferencia/data/`) | Open-Meteo | CC BY 4.0 |
+
+El frontend no usa fotografías de terceros. Para cambiar el fondo por una foto
+con licencia libre, ver [`frontend/CREDITOS.md`](frontend/CREDITOS.md).

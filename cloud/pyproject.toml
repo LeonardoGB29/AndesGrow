@@ -1,0 +1,23 @@
+[project]
+name = "andesgrow-cloud"
+version = "0.1.0"
+description = "lambdas serverless de andesgrow y sus pruebas"
+requires-python = ">=3.12"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+extend-exclude = [".venv", "terraform"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "ANN", "SIM", "C4", "RET", "RUF"]
+# any es necesario: boto3 no publica tipos y los cuerpos json son dinamicos
+ignore = ["ANN401"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["comun", "alertas", "decision", "validacion", "ingest", "estado", "reporte"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["lambdas", "lambdas/ingest"]
+addopts = "-q -p no:cacheprovider"

@@ -1,0 +1,5 @@
+# dependencias para probar las lambdas en local (no se empaquetan en aws)
+boto3>=1.35,<2
+moto[dynamodb,s3,sns,sqs]>=5.0,<6
+pytest>=8.0,<10
+ruff>=0.6

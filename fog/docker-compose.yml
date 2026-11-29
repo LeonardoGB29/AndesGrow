@@ -1,0 +1,119 @@
+# capa fog de andesgrow: broker mqtt, inferencia local y sincronizacion con la nube.
+# uso: cp .env.example .env && docker compose up --build
+# las imagenes funcionan en amd64 (pc) y arm64 (raspberry pi os de 64 bits).
+
+name: andesgrow-fog
+
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2
+    restart: unless-stopped
+    ports:
+      - "1883:1883"
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mosquitto-data:/mosquitto/data
+    networks:
+      - fog
+    healthcheck:
+      test: ["CMD-SHELL", "mosquitto_pub -h localhost -t fog/salud -m ok -q 0 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+  fog-inferencia:
+    build:
+      context: .
+      dockerfile: inferencia/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    environment:
+      FUENTE: ${FUENTE:-simulado}
+      MQTT_HOST: mosquitto
+      MQTT_PORT: "1883"
+      DB_PATH: /data/andesgrow.db
+      MODEL_PATH: /data/riego_temporal_rf.pkl
+      KITS: ${KITS:-KIT_001,KIT_002,KIT_003}
+      CULTIVO: ${CULTIVO:-palta}
+      CULTIVOS_KIT: ${CULTIVOS_KIT:-}
+      CICLO_S: ${CICLO_S:-10}
+      CICLOS_CAIDA: ${CICLOS_CAIDA:-3}
+      TOLERANCIA_RELOJ_S: ${TOLERANCIA_RELOJ_S:-300}
+      FOG_ID: ${FOG_ID:-pi-01}
+      API_URL: ${API_URL:-}
+      API_KEY: ${API_KEY:-}
+      MODO_DECISION: ${MODO_DECISION:-fog}
+      HTTP_TIMEOUT_S: ${HTTP_TIMEOUT_S:-10}
+      CORS_ORIGINS: ${CORS_ORIGINS:-*}
+    volumes:
+      - fog-data:/data
+    networks:
+      - fog
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:8000/salud', timeout=3)"
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      # el primer arranque entrena el modelo si no hay .pkl en el volumen
+      start_period: 300s
+
+  fog-sync:
+    build:
+      context: .
+      dockerfile: sync/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      # espera a que fog-inferencia termine de cargar o entrenar el modelo, para
+      # no descargar el de la nube mientras se entrena el local
+      fog-inferencia:
+        condition: service_healthy
+    environment:
+      DB_PATH: /data/andesgrow.db
+      MODEL_PATH: /data/riego_temporal_rf.pkl
+      LATIDO_PATH: /tmp/fog-sync.latido
+      KITS: ${KITS:-KIT_001,KIT_002,KIT_003}
+      FOG_ID: ${FOG_ID:-pi-01}
+      API_URL: ${API_URL:-}
+      API_KEY: ${API_KEY:-}
+      VENTANA_S: ${VENTANA_S:-60}
+      CICLO_S: ${CICLO_S:-10}
+      CICLOS_CAIDA: ${CICLOS_CAIDA:-3}
+      MODO_EXPERIMENTO: ${MODO_EXPERIMENTO:-lotes}
+      BACKOFF_BASE_S: ${BACKOFF_BASE_S:-2}
+      BACKOFF_TOPE_S: ${BACKOFF_TOPE_S:-60}
+      HTTP_TIMEOUT_S: ${HTTP_TIMEOUT_S:-10}
+      INTERVALO_MODELO_S: ${INTERVALO_MODELO_S:-3600}
+      RETENCION_HORAS: ${RETENCION_HORAS:-72}
+    volumes:
+      - fog-data:/data
+    networks:
+      - fog
+    healthcheck:
+      # el bucle toca el archivo de latido cada 2 s; si lleva 60 s sin tocarlo esta colgado
+      test:
+        - CMD
+        - python
+        - -c
+        - "import os, sys, time; sys.exit(time.time() - os.path.getmtime('/tmp/fog-sync.latido') > 60)"
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+networks:
+  fog:
+
+volumes:
+  # sqlite compartido y modelo .pkl
+  fog-data:
+  # persistencia del broker
+  mosquitto-data:
