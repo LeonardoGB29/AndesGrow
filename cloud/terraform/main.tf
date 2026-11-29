@@ -1,9 +1,11 @@
-# infraestructura serverless de andesgrow en aws academy learner lab.
-# todas las lambdas usan el rol existente LabRole (var.lab_role_arn): aqui no
-# se crea ningun rol ni politica iam. el estado de terraform es local.
+# infraestructura serverless de andesgrow en la cuenta propia de aws
+# (var.cuenta_aws, region var.region).
+# cada lambda tiene su propio rol iam de minimo privilegio (modulo lambdas).
+# el estado vive en s3 (backend.tf) y la clave del fog se lee de ssm, asi que
+# no hay secretos en terraform.tfvars.
 
 terraform {
-  required_version = ">= 1.5.0"
+  required_version = ">= 1.11"
 
   required_providers {
     aws = {
@@ -24,11 +26,21 @@ terraform {
 provider "aws" {
   region = var.region
 
+  # evita aplicar por error con credenciales de otra cuenta
+  allowed_account_ids = [var.cuenta_aws]
+
   default_tags {
     tags = {
       Proyecto = var.proyecto
     }
   }
+}
+
+# clave compartida con el fog; se crea una vez fuera de terraform como
+# SecureString en /andesgrow/api_key (ver cloud/README.md)
+data "aws_ssm_parameter" "api_key" {
+  name            = "/andesgrow/api_key"
+  with_decryption = true
 }
 
 module "dynamodb" {
@@ -37,8 +49,9 @@ module "dynamodb" {
 }
 
 module "s3" {
-  source   = "./modules/s3"
-  proyecto = var.proyecto
+  source           = "./modules/s3"
+  proyecto         = var.proyecto
+  frontend_publico = var.frontend_publico
 }
 
 module "sns" {
@@ -50,14 +63,15 @@ module "sns" {
 module "lambdas" {
   source              = "./modules/lambdas"
   proyecto            = var.proyecto
-  lab_role_arn        = var.lab_role_arn
   ruta_lambdas        = "${path.root}/../lambdas"
   retencion_logs_dias = var.retencion_logs_dias
-  api_key             = var.api_key
+  api_key             = data.aws_ssm_parameter.api_key.value
   tabla_lotes         = module.dynamodb.tabla_lotes
   tabla_estado        = module.dynamodb.tabla_estado
   tabla_series        = module.dynamodb.tabla_series
+  arns_tablas         = module.dynamodb.arns
   bucket_datos        = module.s3.bucket_datos
+  bucket_datos_arn    = module.s3.bucket_datos_arn
   topic_alertas_arn   = module.sns.topic_arn
   cultivo             = var.cultivo
   et0_mm_dia          = var.et0_mm_dia

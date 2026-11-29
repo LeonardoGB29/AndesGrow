@@ -14,3 +14,8 @@ output "nombres" {
   description = "Nombre de cada Lambda."
   value       = { for clave, funcion in aws_lambda_function.funcion : clave => funcion.function_name }
 }
+
+output "roles" {
+  description = "ARN del rol IAM de cada Lambda."
+  value       = { for clave, rol in aws_iam_role.lambda : clave => rol.arn }
+}

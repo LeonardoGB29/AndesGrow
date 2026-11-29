@@ -5,11 +5,6 @@ variable "proyecto" {
   type        = string
 }
 
-variable "lab_role_arn" {
-  description = "ARN del rol LabRole que ejecuta las Lambdas."
-  type        = string
-}
-
 variable "ruta_lambdas" {
   description = "Carpeta con el código de las Lambdas (cloud/lambdas)."
   type        = string
@@ -41,8 +36,18 @@ variable "tabla_series" {
   type        = string
 }
 
+variable "arns_tablas" {
+  description = "ARN de las tablas, indexado por lotes, estado y series."
+  type        = map(string)
+}
+
 variable "bucket_datos" {
   description = "Nombre del bucket de datos."
+  type        = string
+}
+
+variable "bucket_datos_arn" {
+  description = "ARN del bucket de datos."
   type        = string
 }
 

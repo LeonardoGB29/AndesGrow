@@ -26,7 +26,7 @@ flowchart LR
         DB[("volumen fog-data<br/>SQLite + modelo .pkl")]
     end
 
-    subgraph CLOUD["CLOUD: AWS Academy Learner Lab (serverless)"]
+    subgraph CLOUD["CLOUD: AWS, cuenta propia (serverless)"]
         API["API Gateway HTTP API"]
         LI["lambda ingest"]
         LE["lambda estado"]
@@ -196,9 +196,10 @@ rechazados.
 
 ## Capa cloud: AWS serverless
 
-La nube corre en AWS Academy Learner Lab y se despliega con Terraform
-(`cloud/terraform/`). No se crean roles IAM: todas las Lambdas usan el rol
-existente `LabRole`, que se pasa en la variable `lab_role_arn`. No se usa AWS
+La nube corre en la cuenta propia de AWS `205930638888` (`us-east-1`) y se
+despliega con Terraform (`cloud/terraform/`), con el estado remoto en S3. Cada
+Lambda tiene su propio rol IAM de mínimo privilegio y la clave del fog se lee
+de SSM (`/andesgrow/api_key`). No se usa AWS
 IoT Core ni Kubernetes; el fog sube por HTTPS a API Gateway.
 
 | Recurso | Función |
@@ -377,8 +378,8 @@ del entorno anterior (en Windows, `.venv\Scripts\python`):
 
 La opción `--subir` usa `boto3`, que se instala con `requirements-dev.txt` (no
 forma parte de la imagen del fog), y las credenciales de AWS de la terminal:
-las de la sesión de Learner Lab (`aws_access_key_id`, `aws_secret_access_key` y
-`aws_session_token` en `~/.aws/credentials` o en variables de entorno). El
+las de la cuenta de AWS (perfil de `~/.aws/config`, `aws login` o variables de
+entorno). El
 bucket es el output `bucket_datos` de Terraform; también se puede dejar en la
 variable `BUCKET_DATOS`.
 

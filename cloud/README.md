@@ -2,7 +2,8 @@
 
 Parte serverless del proyecto: tres funciones Lambda (Python 3.12, solo `boto3`)
 detrás de un API Gateway HTTP API, con DynamoDB, S3, SNS, EventBridge y
-CloudWatch, desplegadas con Terraform en AWS Academy Learner Lab. Los mensajes,
+CloudWatch, desplegadas con Terraform en la cuenta propia de AWS
+`205930638888` (región `us-east-1`). Los mensajes,
 rutas y respuestas siguen `docs/contrato.md`.
 
 ## Estructura
@@ -31,11 +32,41 @@ python -m venv .venv
 
 ## Despliegue
 
-Con las credenciales de la sesión de Learner Lab cargadas en la terminal:
+Requisitos: Terraform 1.11 o superior y AWS CLI con credenciales de la cuenta
+`205930638888` (por ejemplo `aws login` o un perfil en `AWS_PROFILE`). El
+proveedor rechaza credenciales de otra cuenta (`allowed_account_ids`).
+
+### Preparación (una sola vez por cuenta)
+
+1. Bucket del estado remoto. `backend.tf` guarda el estado en
+   `s3://andesgrow-tfstate-205930638888/dev/terraform.tfstate`, cifrado y con
+   bloqueo por archivo `.tflock` (`use_lockfile`, sin tabla de DynamoDB).
+   Terraform no crea ese bucket:
+
+   ```bash
+   aws s3api create-bucket --bucket andesgrow-tfstate-205930638888 --region us-east-1
+   aws s3api put-bucket-versioning --bucket andesgrow-tfstate-205930638888 --versioning-configuration Status=Enabled
+   aws s3api put-public-access-block --bucket andesgrow-tfstate-205930638888 --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+   ```
+
+2. Clave del fog en SSM. Terraform la lee con `data "aws_ssm_parameter"` desde
+   `/andesgrow/api_key` y la pasa a la Lambda ingest como `API_KEY`; ya no va en
+   `terraform.tfvars`. Mínimo 16 caracteres:
+
+   ```bash
+   aws ssm put-parameter --region us-east-1 --name /andesgrow/api_key --type SecureString \
+     --value "$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+   ```
+
+   El valor queda también en el estado de Terraform (por eso el estado va
+   cifrado en un bucket privado). Para rotarla se actualiza el parámetro con
+   `--overwrite`, se vuelve a aplicar y se copia el nuevo valor al fog.
+
+### Aplicar
 
 ```bash
 cd cloud/terraform
-cp terraform.tfvars.example terraform.tfvars   # completar lab_role_arn, email_alertas y api_key
+cp terraform.tfvars.example terraform.tfvars   # completar email_alertas y frontend_publico
 terraform init
 terraform plan
 terraform apply
@@ -45,22 +76,49 @@ Después del `apply`:
 
 1. Confirmar la suscripción de SNS desde el correo que llega a `email_alertas`.
 2. Copiar el output `api_url` a `API_URL` en `fog/.env` y a `VITE_API_BASE_URL`
-   en el frontend; la `api_key` va en el `.env` del fog.
-3. Publicar el frontend con `aws s3 sync dist/ s3://<bucket_frontend>` y abrir `frontend_url`.
+   en el frontend; la clave de `/andesgrow/api_key` va en `API_KEY` del `.env`
+   del fog (`aws ssm get-parameter --name /andesgrow/api_key --with-decryption
+   --query Parameter.Value --output text`).
+3. Frontend, según `frontend_publico`:
+   - `true` (por defecto): publicar con `aws s3 sync dist/ s3://<bucket_frontend>`
+     y abrir `frontend_url`. Crea el sitio estático y una política de bucket de
+     lectura anónima.
+   - `false`: no se crean el sitio estático ni la política pública, el bucket
+     queda bloqueado y `frontend_url` es `null`. Es la opción cuando la cuenta
+     tiene activado el bloqueo de acceso público de S3 a nivel de cuenta (la
+     política pública se rechazaría con `AccessDenied`). El frontend corre en
+     local con `npm run dev` apuntando a `api_url`.
 4. Subir el modelo a `s3://<bucket_datos>/modelos/riego_temporal_rf.pkl`. Desde
    `fog/`, con su entorno de desarrollo (Python 3.12 y `requirements-dev.txt`,
-   que incluye `boto3`) y las mismas credenciales de Learner Lab:
+   que incluye `boto3`) y las credenciales de la cuenta:
 
    ```bash
    .venv/Scripts/python -m inferencia.scripts.train --subir --bucket <bucket_datos>   # en Linux o macOS: .venv/bin/python
    ```
 
-Al terminar cada sesión de Learner Lab: `terraform destroy`.
+Para apagar el entorno y no generar costos: `terraform destroy` (no borra el
+bucket del estado ni el parámetro de SSM).
 
-Todas las Lambdas usan el rol `LabRole` (`lab_role_arn`). Terraform no crea
-roles ni políticas IAM; solo permisos basados en recurso
-(`aws_lambda_permission`) y la política de lectura pública del bucket del
-frontend.
+### Roles IAM
+
+Cada Lambda tiene su propio rol, `{proyecto}-lambda-{ingest,estado,reporte}`,
+que solo puede asumir `lambda.amazonaws.com`. Lleva la política administrada
+`AWSLambdaBasicExecutionRole` (logs) y una política inline con las acciones que
+el código de `lambdas/` usa de verdad, limitadas a los ARN de las tablas, a un
+prefijo del bucket de datos y al tema SNS:
+
+| Lambda | DynamoDB | S3 (bucket de datos) | SNS |
+|---|---|---|---|
+| `ingest` | `lotes`: PutItem, GetItem, UpdateItem; `series`: PutItem, BatchWriteItem; `estado_kits`: PutItem, UpdateItem | PutObject en `lotes/*` | Publish |
+| `estado` | `estado_kits`: Scan, GetItem; `series`: Query | GetObject y GetObjectVersion en `modelos/*`; ListBucket | — |
+| `reporte` | `estado_kits`: Scan, UpdateItem, DeleteItem; `series`: Query | PutObject en `reportes/*` | Publish |
+
+`estado` necesita `s3:ListBucket` porque sin él `head_object` sobre un modelo
+inexistente responde 403 en lugar del 404 que la Lambda interpreta como "aún no
+hay modelo". Si una Lambda nueva llama a otra API de AWS hay que agregar el
+permiso en `terraform/modules/lambdas/main.tf` (`local.permisos`). Además de los
+roles, Terraform crea permisos basados en recurso (`aws_lambda_permission`) para
+API Gateway y EventBridge.
 
 ## Decisiones de implementación
 

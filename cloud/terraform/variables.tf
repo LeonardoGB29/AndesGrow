@@ -1,7 +1,19 @@
-# variables de entrada del despliegue de andesgrow.
+# variables de entrada del despliegue de andesgrow en la cuenta propia de aws.
+# la clave api_key ya no es variable: se lee de ssm (/andesgrow/api_key).
+
+variable "cuenta_aws" {
+  description = "Id de la cuenta de AWS donde se despliega. El proveedor rechaza credenciales de cualquier otra cuenta."
+  type        = string
+  default     = "205930638888"
+
+  validation {
+    condition     = can(regex("^[0-9]{12}$", var.cuenta_aws))
+    error_message = "cuenta_aws debe tener 12 dígitos."
+  }
+}
 
 variable "region" {
-  description = "Región de AWS. Learner Lab solo permite us-east-1 y us-west-2."
+  description = "Región de AWS. Debe coincidir con la del backend (backend.tf) y con la del parámetro de SSM."
   type        = string
   default     = "us-east-1"
 }
@@ -17,16 +29,6 @@ variable "proyecto" {
   }
 }
 
-variable "lab_role_arn" {
-  description = "ARN del rol LabRole de Learner Lab (IAM > Roles > LabRole). Lo usan todas las Lambdas."
-  type        = string
-
-  validation {
-    condition     = can(regex("^arn:aws:iam::[0-9]{12}:role/.+$", var.lab_role_arn))
-    error_message = "lab_role_arn debe tener la forma arn:aws:iam::<cuenta>:role/LabRole."
-  }
-}
-
 variable "email_alertas" {
   description = "Correo que recibe las alertas y el resumen diario (hay que confirmar la suscripción de SNS)."
   type        = string
@@ -37,15 +39,10 @@ variable "email_alertas" {
   }
 }
 
-variable "api_key" {
-  description = "Clave que el fog envía en el header x-api-key de las rutas POST."
-  type        = string
-  sensitive   = true
-
-  validation {
-    condition     = length(var.api_key) >= 16
-    error_message = "api_key debe tener al menos 16 caracteres."
-  }
+variable "frontend_publico" {
+  description = "true publica el bucket del frontend como sitio estático con lectura anónima. false lo deja privado (sin política pública ni sitio web) y el frontend corre en local; usar false si la cuenta bloquea el acceso público de S3."
+  type        = bool
+  default     = true
 }
 
 variable "cors_origenes" {

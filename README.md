@@ -59,7 +59,7 @@ flowchart LR
 |---|---|---|---|
 | Edge | 3 ESP32 con HL-69, DS18B20 y tensiómetro (MPS20N0040D + HX710B) | firmware PlatformIO (`edge/esp32-nodo`) | medir cada 10 s, publicar por MQTT, accionar el LED o relé según la orden |
 | Fog | 1 Raspberry Pi | `mosquitto`, `fog-inferencia`, `fog-sync` en Docker Compose | validar lecturas, decidir el riego con el Random Forest, detectar kits caídos, agregar lotes y guardarlos en una cola offline |
-| Cloud | AWS Academy Learner Lab | API Gateway HTTP, Lambda (ingest, estado, reporte), DynamoDB, S3, SNS, EventBridge, CloudWatch | recibir lotes sin duplicados, guardar estado e historial, alertar por correo, reportes diarios, versionar el modelo |
+| Cloud | AWS (cuenta propia, us-east-1) | API Gateway HTTP, Lambda (ingest, estado, reporte), DynamoDB, S3, SNS, EventBridge, CloudWatch | recibir lotes sin duplicados, guardar estado e historial, alertar por correo, reportes diarios, versionar el modelo |
 | Frontend | sitio estático en S3 | Vite + React + TanStack Router | mostrar la decisión por parcela, gráficos de 24 h, estado de las capas y alertas |
 
 Documentación detallada:
@@ -87,7 +87,7 @@ AndesGrow/
 |---|---|
 | Fog | Docker y Docker Compose (en la Raspberry Pi o en tu PC) |
 | Edge | PlatformIO (`pip install platformio`) y un cable USB |
-| Cloud | Terraform 1.5 o superior, AWS CLI y una sesión activa de AWS Academy Learner Lab |
+| Cloud | Terraform 1.11 o superior, AWS CLI y credenciales de la cuenta de AWS `205930638888` |
 | Frontend | Node.js 20 o superior y npm |
 | Pruebas y experimentos | Python 3.12 (el modelo usa scikit-learn 1.6, sin wheels para 3.14) |
 
@@ -137,26 +137,29 @@ reales, pon `FUENTE=mqtt` en `fog/.env` y recrea `fog-inferencia` para que el
 simulador interno no se mezcle con los ESP32. Cableado y calibración en
 [`edge/esp32-nodo/README.md`](edge/esp32-nodo/README.md).
 
-### 3. Cloud (AWS Learner Lab)
+### 3. Cloud (AWS, cuenta propia)
 
-Con las credenciales de la sesión de Learner Lab cargadas en la terminal:
+Con las credenciales de la cuenta `205930638888` cargadas en la terminal, y
+creados una sola vez el bucket del estado `andesgrow-tfstate-205930638888` y el
+parámetro SecureString `/andesgrow/api_key` (pasos en
+[`cloud/README.md`](cloud/README.md#despliegue)):
 
 ```bash
 cd cloud/terraform
-cp terraform.tfvars.example terraform.tfvars   # lab_role_arn, email_alertas, api_key
+cp terraform.tfvars.example terraform.tfvars   # email_alertas, frontend_publico
 terraform init
 terraform apply
-# o sin archivo de variables:
-terraform apply -var lab_role_arn=arn:aws:iam::<cuenta>:role/LabRole -var email_alertas=<correo> -var api_key=<clave>
 ```
 
-Todas las Lambdas usan el rol existente `LabRole`; Terraform no crea roles IAM.
+Cada Lambda tiene su propio rol IAM de mínimo privilegio y el estado de
+Terraform vive en S3. Si la cuenta bloquea el acceso público de S3, usa
+`frontend_publico = false` y corre el frontend en local.
 Después del `apply`:
 
 1. Confirma la suscripción de SNS desde el correo recibido.
 2. Copia los outputs:
    - `api_url` a `API_URL` en `fog/.env` y a `VITE_API_BASE_URL` en `frontend/.env`.
-   - la misma `api_key` a `API_KEY` en `fog/.env`.
+   - el valor de `/andesgrow/api_key` (SSM) a `API_KEY` en `fog/.env`.
 3. Recrea el fog: `docker compose up -d --force-recreate`.
 4. Sube el modelo para que el fog lo descargue (desde `fog/`, con su entorno de desarrollo):
 
@@ -187,7 +190,8 @@ npm run build
 aws s3 sync dist/ s3://<bucket_frontend> --delete
 ```
 
-Luego abre el output `frontend_url`.
+Luego abre el output `frontend_url` (solo con `frontend_publico = true`; con
+`false` el frontend se usa en local con `npm run dev`).
 
 ### 5. Experimentos
 
@@ -219,7 +223,7 @@ conviene correrlo al final de la sesión.
 | E5 | fallo de un nodo edge: tiempo hasta la alerta SNS |
 | E6 | costo mensual serverless frente a k3s en EC2 |
 
-### 6. Al terminar cada sesión de Learner Lab
+### 6. Al terminar de usar el entorno
 
 ```bash
 cd cloud/terraform

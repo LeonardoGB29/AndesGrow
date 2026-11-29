@@ -24,7 +24,7 @@ mensajes siguen `docs/contrato.md`.
    ```
 
    En `load/.env` van `ANDESGROW_API_URL` (output `api_url` de Terraform, sin
-   `/lotes`) y `ANDESGROW_API_KEY` (la variable `api_key` de Terraform). En los
+   `/lotes`) y `ANDESGROW_API_KEY` (el parámetro `/andesgrow/api_key` de SSM que lee Terraform). En los
    comandos de este documento `python` es `load/.venv/Scripts/python` (en Linux
    o macOS, `load/.venv/bin/python`).
 

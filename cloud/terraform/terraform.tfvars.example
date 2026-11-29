@@ -1,16 +1,17 @@
 # copia este archivo como terraform.tfvars (esta en .gitignore) y completa los valores.
-
-# arn del rol LabRole: consola de aws > iam > roles > LabRole
-lab_role_arn = "arn:aws:iam::123456789012:role/LabRole"
+# despliegue en la cuenta propia 205930638888, region us-east-1.
+# la clave del fog no va aqui: terraform la lee de ssm en /andesgrow/api_key.
 
 # correo que recibe alertas y resumen diario; hay que confirmar el correo de sns
 email_alertas = "equipo@example.com"
 
-# clave compartida con el fog (minimo 16 caracteres). genera una propia, por ejemplo:
-#   python -c "import secrets; print(secrets.token_urlsafe(32))"
-api_key = "cambia-esta-clave-por-una-larga"
+# true: frontend como sitio estatico publico en s3.
+# false: bucket privado y frontend en local (npm run dev), para cuando la
+# cuenta bloquea el acceso publico de s3.
+frontend_publico = true
 
 # opcionales (se muestran los valores por defecto)
+# cuenta_aws          = "205930638888"
 # region              = "us-east-1"
 # proyecto            = "andesgrow"
 # cors_origenes       = ["*"]

@@ -6,7 +6,7 @@ output "api_url" {
 }
 
 output "frontend_url" {
-  description = "URL del sitio estático del frontend en S3."
+  description = "URL del sitio estático del frontend en S3; null si frontend_publico es false."
   value       = module.s3.frontend_url
 }
 

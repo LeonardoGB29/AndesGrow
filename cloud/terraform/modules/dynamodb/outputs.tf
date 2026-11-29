@@ -14,3 +14,12 @@ output "tabla_series" {
   description = "Nombre de la tabla de series."
   value       = aws_dynamodb_table.series.name
 }
+
+output "arns" {
+  description = "ARN de cada tabla, indexado por lotes, estado y series. Lo usan las políticas IAM de las Lambdas."
+  value = {
+    lotes  = aws_dynamodb_table.lotes.arn
+    estado = aws_dynamodb_table.estado_kits.arn
+    series = aws_dynamodb_table.series.arn
+  }
+}
