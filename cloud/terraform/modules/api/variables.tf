@@ -29,3 +29,13 @@ variable "lambda_estado_nombre" {
   description = "Nombre de la Lambda estado."
   type        = string
 }
+
+variable "lambda_control_arn" {
+  description = "ARN de la Lambda control."
+  type        = string
+}
+
+variable "lambda_control_nombre" {
+  description = "Nombre de la Lambda control."
+  type        = string
+}

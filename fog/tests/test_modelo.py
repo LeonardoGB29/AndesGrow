@@ -22,8 +22,8 @@ import pytest
 from sklearn.ensemble import RandomForestRegressor
 
 from comun.almacen import Almacen
+from control.app.modelo_remoto import ModeloRemoto
 from inferencia.app import model
-from sync.app.modelo_remoto import ModeloRemoto
 
 API = "https://nube.prueba"
 URL_PKL = "https://bucket.prueba/modelos/riego_temporal_rf.pkl?firma=abc"

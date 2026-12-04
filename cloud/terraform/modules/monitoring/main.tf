@@ -1,17 +1,20 @@
-# observabilidad: dashboard de cloudwatch y alarma de errores de ingest.
+# observabilidad: dashboard de cloudwatch, alarma de errores de ingest y alarmas de
+# las colas de mensajes fallidos (dlq) del desacoplamiento con sqs.
 # los grupos de logs con retencion viven en el modulo lambdas porque deben
 # existir antes que cada funcion.
 
 locals {
   funciones = values(var.nombres_lambdas)
 
-  # ingest y estado atrapan sus excepciones y responden 500, asi que lambda
-  # cuenta la invocacion como exitosa y la metrica Errors no sube. el fallo se
-  # cuenta desde el log: comun.atender escribe esta frase (comun.MARCA_FALLO).
+  # ingest, estado y control atrapan sus excepciones y responden 500, y los
+  # consumidores de sqs devuelven batchItemFailures sin lanzar: en ambos casos
+  # lambda cuenta la invocacion como exitosa y la metrica Errors no sube. el
+  # fallo se cuenta desde el log: comun.atender y comun.procesar_registros_sqs
+  # escriben esta frase (comun.MARCA_FALLO).
   patron_fallo      = "\"fallo inesperado\""
   espacio_metricas  = "${var.proyecto}/Lambdas"
-  lambdas_con_api   = ["ingest", "estado"]
-  metricas_de_fallo = { for clave in local.lambdas_con_api : clave => "fallos_internos_${clave}" }
+  lambdas_con_fallo = ["ingest", "estado", "control", "persistencia", "proyeccion", "notificador"]
+  metricas_de_fallo = { for clave in local.lambdas_con_fallo : clave => "fallos_internos_${clave}" }
 
   # metricas de lambda del dashboard: una grafica por metrica, una linea por funcion
   metricas_lambda = [
@@ -43,6 +46,59 @@ locals {
         )
       }
     }
+  ]
+
+  # colas de trabajo: mensajes acumulados y antiguedad del mas viejo. un consumidor
+  # caido se nota aqui antes de que los mensajes lleguen a la dlq
+  graficas_colas = [
+    {
+      type   = "metric"
+      x      = 0
+      y      = 24
+      width  = 12
+      height = 6
+      properties = {
+        title   = "SQS: mensajes visibles por cola"
+        region  = var.region
+        view    = "timeSeries"
+        stacked = false
+        period  = 60
+        stat    = "Maximum"
+        metrics = [for nombre in values(var.nombres_colas) : ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", nombre]]
+      }
+    },
+    {
+      type   = "metric"
+      x      = 12
+      y      = 24
+      width  = 12
+      height = 6
+      properties = {
+        title   = "SQS: antigüedad del mensaje más viejo (s)"
+        region  = var.region
+        view    = "timeSeries"
+        stacked = false
+        period  = 60
+        stat    = "Maximum"
+        metrics = [for nombre in values(var.nombres_colas) : ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", nombre]]
+      }
+    },
+    {
+      type   = "metric"
+      x      = 0
+      y      = 30
+      width  = 24
+      height = 6
+      properties = {
+        title   = "SQS: mensajes en colas de fallidos (dlq)"
+        region  = var.region
+        view    = "timeSeries"
+        stacked = false
+        period  = 300
+        stat    = "Maximum"
+        metrics = [for nombre in values(var.nombres_colas_fallidas) : ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", nombre]]
+      }
+    },
   ]
 
   graficas_api = [
@@ -91,7 +147,7 @@ locals {
 
 resource "aws_cloudwatch_dashboard" "principal" {
   dashboard_name = "${var.proyecto}-dashboard"
-  dashboard_body = jsonencode({ widgets = concat(local.graficas_lambda, local.graficas_api) })
+  dashboard_body = jsonencode({ widgets = concat(local.graficas_lambda, local.graficas_api, local.graficas_colas) })
 }
 
 # cuenta en una metrica propia cada fallo inesperado que termina en respuesta 500
@@ -152,5 +208,26 @@ resource "aws_cloudwatch_metric_alarm" "errores_ingest" {
     expression  = "FILL(errores_lambda, 0) + FILL(fallos_internos, 0)"
     label       = "errores de ingest"
     return_data = true
+  }
+}
+
+# cualquier mensaje en una dlq es un mensaje que fallo todos sus intentos: avisa
+# por el tema de alertas. sqs publica sus metricas cada 5 minutos
+resource "aws_cloudwatch_metric_alarm" "mensajes_fallidos" {
+  for_each            = var.nombres_colas_fallidas
+  alarm_name          = "${var.proyecto}-dlq-${each.key}"
+  alarm_description   = "Hay mensajes en la cola de fallidos ${each.value}: revisar los logs del consumidor y reprocesarlos con redrive"
+  namespace           = "AWS/SQS"
+  metric_name         = "ApproximateNumberOfMessagesVisible"
+  statistic           = "Maximum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [var.topic_alertas_arn]
+
+  dimensions = {
+    QueueName = each.value
   }
 }

@@ -1,7 +1,7 @@
 """pruebas de la lambda estado (rutas GET del frontend y del fog).
 
 que hace:
-    carga datos con la lambda ingest y comprueba las formas de respuesta de
+    carga datos con la lambda ingest y los consumidores y comprueba las formas de respuesta de
     estado, historial, alertas y version del modelo, incluidos orden, filtros
     por horas, paginacion y errores.
 """
@@ -57,6 +57,7 @@ def test_estado_lista_kits_ordenados(nube: Nube, reloj: Reloj, evento: FabricaEv
     """
     kits = [kit_ejemplo("KIT_003"), kit_ejemplo("KIT_001"), kit_caido("KIT_002")]
     ingest.lambda_handler(evento("POST /lotes", lote_ejemplo(kits=kits)), None)
+    nube.procesar()
     reloj.avanzar(seconds=7)
     cuerpo = cuerpo_de(estado.lambda_handler(evento("GET /estado"), None))
 
@@ -99,6 +100,7 @@ def test_estado_por_kit_y_404(nube: Nube, reloj: Reloj, evento: FabricaEvento) -
         nada; falla si los codigos no son 200, 404 y 404.
     """
     ingest.lambda_handler(evento("POST /lotes", lote_ejemplo()), None)
+    nube.procesar()
 
     existente = estado.lambda_handler(evento("GET /estado/{id_kit}", ruta_params={"id_kit": "KIT_001"}), None)
     ausente = estado.lambda_handler(evento("GET /estado/{id_kit}", ruta_params={"id_kit": "KIT_009"}), None)
@@ -112,10 +114,11 @@ def test_estado_por_kit_y_404(nube: Nube, reloj: Reloj, evento: FabricaEvento) -
     assert interno["statusCode"] == 404
 
 
-def cargar_historial(reloj: Reloj, evento: FabricaEvento) -> None:
+def cargar_historial(nube: Nube, reloj: Reloj, evento: FabricaEvento) -> None:
     """ingresa tres lotes del mismo kit en distintos momentos.
 
     parametros:
+        nube: recursos simulados.
         reloj: reloj falso.
         evento: fabrica de eventos.
 
@@ -128,10 +131,13 @@ def cargar_historial(reloj: Reloj, evento: FabricaEvento) -> None:
     """
     reloj.avanzar(hours=-30)
     ingest.lambda_handler(evento("POST /lotes", lote_ejemplo(1, kits=[kit_ejemplo(minutos=5)])), None)
+    nube.procesar()
     reloj.avanzar(hours=28)
     ingest.lambda_handler(evento("POST /lotes", lote_ejemplo(2, kits=[kit_ejemplo(minutos=8)])), None)
+    nube.procesar()
     reloj.avanzar(hours=2)
     ingest.lambda_handler(evento("POST /lotes", lote_ejemplo(3, kits=[kit_ejemplo(minutos=12)])), None)
+    nube.procesar()
 
 
 def test_historial_ordenado_y_filtrado_por_horas(nube: Nube, reloj: Reloj, evento: FabricaEvento) -> None:
@@ -148,7 +154,7 @@ def test_historial_ordenado_y_filtrado_por_horas(nube: Nube, reloj: Reloj, event
     retorna:
         nada; falla si los puntos devueltos o su forma no coinciden.
     """
-    cargar_historial(reloj, evento)
+    cargar_historial(nube, reloj, evento)
     ruta = {"id_kit": "KIT_001"}
 
     por_defecto = cuerpo_de(estado.lambda_handler(evento("GET /historial/{id_kit}", ruta_params=ruta), None))
@@ -236,6 +242,7 @@ def test_historial_no_expone_particiones_internas(nube: Nube, reloj: Reloj, even
         nada; falla si no responde 404.
     """
     ingest.lambda_handler(evento("POST /lotes", lote_ejemplo(kits=[kit_caido()])), None)
+    nube.procesar()
     respuesta = estado.lambda_handler(evento("GET /historial/{id_kit}", ruta_params={"id_kit": "ALERTAS"}), None)
 
     assert respuesta["statusCode"] == 404
@@ -257,6 +264,7 @@ def test_consultas_siguen_todas_las_paginas(nube: Nube, reloj: Reloj, evento: Fa
     """
     for contador in range(1, 6):
         ingest.lambda_handler(evento("POST /lotes", lote_ejemplo(contador)), None)
+        nube.procesar()
         reloj.avanzar(minutes=1)
 
     puntos = comun.consultar_todo(nube.series, KeyConditionExpression=Key("id_kit").eq("KIT_001"), Limit=1)
@@ -282,8 +290,10 @@ def test_historial_expone_ts_con_segundos(nube: Nube, reloj: Reloj, evento: Fabr
         formato de la seccion 6.5 del contrato.
     """
     ingest.lambda_handler(evento("POST /lotes", lote_ejemplo(1, kits=[kit_ejemplo(minutos=5)])), None)
+    nube.procesar()
     reloj.avanzar(milliseconds=200)
     ingest.lambda_handler(evento("POST /lotes", lote_ejemplo(2, kits=[kit_ejemplo(minutos=8)])), None)
+    nube.procesar()
 
     ruta = {"id_kit": "KIT_001"}
     puntos = cuerpo_de(estado.lambda_handler(evento("GET /historial/{id_kit}", ruta_params=ruta), None))["puntos"]
@@ -311,11 +321,14 @@ def test_alertas_descendentes_y_filtradas(nube: Nube, reloj: Reloj, evento: Fabr
     """
     reloj.avanzar(hours=-30)
     ingest.lambda_handler(evento("POST /lotes", lote_ejemplo(1, kits=[kit_caido("KIT_003")])), None)
+    nube.procesar()
     reloj.avanzar(hours=29)
     ingest.lambda_handler(evento("POST /lotes", lote_ejemplo(2, kits=[kit_caido("KIT_002")])), None)
+    nube.procesar()
     reloj.avanzar(hours=1)
     critico = kit_ejemplo("KIT_001", estado_hidrico="critico")
     ingest.lambda_handler(evento("POST /lotes", lote_ejemplo(3, kits=[critico])), None)
+    nube.procesar()
 
     recientes = cuerpo_de(estado.lambda_handler(evento("GET /alertas"), None))["alertas"]
     todas = cuerpo_de(estado.lambda_handler(evento("GET /alertas", consulta={"horas": "48"}), None))["alertas"]

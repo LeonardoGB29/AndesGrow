@@ -4,11 +4,13 @@ parametros:
     ninguno (se configura con las variables de fog/.env.example).
 
 que hace:
-    en cada vuelta: cierra la ventana si ya paso VENTANA_S (o encola las lecturas
-    crudas en MODO_EXPERIMENTO=crudo), intenta vaciar la cola hacia la nube, revisa
-    cada hora si hay un modelo nuevo y toca el archivo de latido del healthcheck.
-    si API_URL esta vacio sigue encolando sin fallar. las ventanas se programan
-    desde el cierre previsto, para que no acumulen deriva.
+    en cada vuelta: aplica la ventana que fijo la nube (si hay), cierra la
+    ventana si ya paso VENTANA_S (o encola las lecturas crudas en
+    MODO_EXPERIMENTO=crudo), intenta vaciar la cola hacia la nube y toca el archivo
+    de latido del healthcheck. si API_URL esta vacio sigue encolando sin fallar.
+    las ventanas se programan desde el cierre previsto, para que no acumulen
+    deriva. es solo data plane: la descarga del modelo y los comandos de la nube
+    los atiende fog-control, que le deja la configuracion en sqlite.
 
 retorna:
     nada; define sincronizador, ejecutar y main, el punto de entrada del
@@ -17,6 +19,7 @@ retorna:
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import signal
 import threading
@@ -25,6 +28,7 @@ from types import FrameType
 
 import httpx
 
+from comun import config_remota
 from comun.almacen import Almacen
 from comun.tiempo import ahora_ms, iso_lima
 
@@ -32,7 +36,6 @@ from .cliente_nube import ClienteNube
 from .cola import CONTADOR_LOTE, Cola
 from .config import Config, cargar
 from .lotes import CURSOR_DECISIONES, CURSOR_LECTURAS, cerrar_ventana, encolar_crudas
-from .modelo_remoto import ModeloRemoto
 
 PASO_S = 2.0
 
@@ -40,7 +43,7 @@ registro = logging.getLogger(__name__)
 
 
 class Sincronizador:
-    """coordina la cola, el cliente de la nube y la descarga del modelo.
+    """coordina la cola y el cliente de la nube.
 
     parametros:
         config: configuracion de fog-sync.
@@ -63,9 +66,9 @@ class Sincronizador:
             http: cliente httpx.
 
         que hace:
-            crea la cola, el cliente de la nube y el gestor del modelo,
-            programa el primer cierre de ventana y avisa si el contador de
-            lotes empieza de cero con la nube configurada.
+            crea la cola y el cliente de la nube, programa el primer cierre de
+            ventana y avisa si el contador de lotes empieza de cero con la nube
+            configurada.
 
         retorna:
             nada.
@@ -82,9 +85,9 @@ class Sincronizador:
             backoff_base_s=config.backoff_base_s,
             backoff_tope_s=config.backoff_tope_s,
         )
-        self._modelo = ModeloRemoto(config.api_url, config.model_path, almacen, http)
+        self._ventana_base = config.ventana_s
+        self._version_config = 0
         self._proximo_cierre = time.monotonic() + config.ventana_s
-        self._proximo_modelo = time.monotonic()
         self._avisar_contador_nuevo()
 
     def _avisar_contador_nuevo(self) -> None:
@@ -201,22 +204,32 @@ class Sincronizador:
             self._almacen.contador(CURSOR_DECISIONES),
         )
 
-    def _revisar_modelo(self) -> None:
-        """consulta la version del modelo cuando toca.
+    def _aplicar_config_remota(self) -> None:
+        """aplica la ventana de agregacion que fijo la nube.
 
         parametros:
             ninguno.
 
         que hace:
-            llama a la nube una vez por INTERVALO_MODELO_S.
+            lee la configuracion que dejo fog-control en sqlite; si su version
+            cambio, usa su ventana_s (o vuelve a la de VENTANA_S si ya no la
+            trae) y adelanta el cierre si la ventana nueva es mas corta. sin
+            configuracion remota no hace nada: el data plane no espera a la nube.
 
         retorna:
             nada.
         """
-        if time.monotonic() < self._proximo_modelo:
+        remota = config_remota.leer(self._almacen)
+        version = remota.version if remota else 0
+        if version == self._version_config:
             return
-        self._proximo_modelo = time.monotonic() + self._config.intervalo_modelo_s
-        self._modelo.revisar()
+        self._version_config = version
+        ventana = remota.ventana_s if remota and remota.ventana_s else self._ventana_base
+        if ventana == self._config.ventana_s:
+            return
+        self._config = dataclasses.replace(self._config, ventana_s=ventana)
+        self._proximo_cierre = min(self._proximo_cierre, time.monotonic() + ventana)
+        registro.info("ventana de agregacion de %s s (configuracion %s)", ventana, version)
 
     def paso(self) -> None:
         """ejecuta una vuelta del bucle.
@@ -225,15 +238,15 @@ class Sincronizador:
             ninguno.
 
         que hace:
-            encola lo nuevo, envia los pendientes, revisa el modelo y toca el
-            archivo de latido.
+            aplica la configuracion remota, encola lo nuevo, envia los pendientes
+            y toca el archivo de latido.
 
         retorna:
             nada. efecto secundario: escribe en sqlite y llama a la nube.
         """
+        self._aplicar_config_remota()
         self._encolar()
         self._cliente.enviar_pendientes()
-        self._revisar_modelo()
         self._config.latido_path.touch()
 
 

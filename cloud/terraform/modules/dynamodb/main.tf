@@ -46,3 +46,17 @@ resource "aws_dynamodb_table" "series" {
     enabled        = true
   }
 }
+
+# control plane: una fila por fog con su configuracion deseada (y la version),
+# lo que el fog reporto como aplicado y su ultimo latido. no expira: es la
+# fuente de verdad de la configuracion de cada nodo
+resource "aws_dynamodb_table" "fogs" {
+  name         = "${var.proyecto}-fogs"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "fog_id"
+
+  attribute {
+    name = "fog_id"
+    type = "S"
+  }
+}

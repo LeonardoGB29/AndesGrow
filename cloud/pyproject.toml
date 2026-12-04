@@ -15,9 +15,9 @@ select = ["E", "F", "W", "I", "B", "UP", "ANN", "SIM", "C4", "RET", "RUF"]
 ignore = ["ANN401"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["comun", "alertas", "decision", "validacion", "ingest", "estado", "reporte"]
+known-first-party = ["comun", "alertas", "decision", "validacion", "ingest", "estado", "reporte", "persistencia", "proyeccion", "notificador", "control"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["lambdas", "lambdas/ingest"]
+pythonpath = ["lambdas", "lambdas/ingest", "lambdas/notificador"]
 addopts = "-q -p no:cacheprovider"

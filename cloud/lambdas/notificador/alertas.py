@@ -72,8 +72,10 @@ def reclamar_alerta(id_kit: str, tipo: str, recibido: str, lote_id: str) -> bool
     que hace:
         escribe la marca de ultima alerta y el lote que la reclamo en
         estado_kits con una condicion atomica: solo si no existe, si ya pasaron
-        10 minutos o si la reclamo este mismo lote (reintento tras un fallo
-        parcial). otro lote del mismo segundo queda deduplicado.
+        10 minutos o si la reclamo este mismo lote y todavia no quedo publicada
+        (reintento tras un fallo parcial). si el mismo mensaje de sqs se entrega
+        dos veces despues de publicarse, la segunda entrega ya no reclama. otro
+        lote del mismo segundo queda deduplicado.
 
     retorna:
         verdadero si la alerta debe emitirse, falso si esta deduplicada.
@@ -84,8 +86,15 @@ def reclamar_alerta(id_kit: str, tipo: str, recibido: str, lote_id: str) -> bool
         comun.tabla("TABLA_ESTADO").update_item(
             Key={"id_kit": id_kit},
             UpdateExpression="SET #marca = :recibido, #lote = :lote_id",
-            ConditionExpression="attribute_not_exists(#marca) OR #marca <= :limite OR #lote = :lote_id",
-            ExpressionAttributeNames={"#marca": f"alerta_{tipo}", "#lote": f"alerta_{tipo}_lote"},
+            ConditionExpression=(
+                "attribute_not_exists(#marca) OR #marca <= :limite OR "
+                "(#lote = :lote_id AND (attribute_not_exists(#publicada) OR #publicada <> :lote_id))"
+            ),
+            ExpressionAttributeNames={
+                "#marca": f"alerta_{tipo}",
+                "#lote": f"alerta_{tipo}_lote",
+                "#publicada": f"alerta_{tipo}_publicada",
+            },
             ExpressionAttributeValues={":recibido": recibido, ":limite": limite, ":lote_id": lote_id},
         )
     except ClientError as error:
@@ -95,19 +104,21 @@ def reclamar_alerta(id_kit: str, tipo: str, recibido: str, lote_id: str) -> bool
     return True
 
 
-def emitir_alerta(kit: dict[str, Any], tipo: str, marcas: dict[str, str]) -> dict[str, Any]:
+def emitir_alerta(kit: dict[str, Any], tipo: str, marcas: dict[str, str], lote_id: str) -> dict[str, Any]:
     """registra una alerta y la envia por sns.
 
     parametros:
         kit: resumen validado del kit.
         tipo: tipo de alerta.
         marcas: marcas de tiempo del lote (recibido y ts_serie).
+        lote_id: lote que origina la alerta.
 
     que hace:
-        guarda la alerta en series (pk ALERTAS, sk {ts}#{id_kit}) y publica el
-        correo; ambas operaciones se pueden repetir sin duplicar el registro.
-        el ts de la clave lleva milisegundos para que dos alertas del mismo kit
-        emitidas en el mismo segundo (de tipos distintos) no se pisen.
+        guarda la alerta en series (pk ALERTAS, sk {ts}#{id_kit}), publica el
+        correo y anota en el kit que ese lote ya la publico; el registro se
+        puede repetir sin duplicarse. el ts de la clave lleva milisegundos para
+        que dos alertas del mismo kit emitidas en el mismo segundo (de tipos
+        distintos) no se pisen.
 
     retorna:
         la alerta con la forma de la seccion 6.6 del contrato.
@@ -138,6 +149,12 @@ def emitir_alerta(kit: dict[str, Any], tipo: str, marcas: dict[str, str]) -> dic
         Subject=f"AndesGrow alerta: {kit['id_kit']} {tipo}",
         Message=f"{alerta['mensaje']}\nestado hidrico: {kit['estado_hidrico']}\nrecibido: {recibido}",
     )
+    comun.tabla("TABLA_ESTADO").update_item(
+        Key={"id_kit": kit["id_kit"]},
+        UpdateExpression="SET #publicada = :lote_id",
+        ExpressionAttributeNames={"#publicada": f"alerta_{tipo}_publicada"},
+        ExpressionAttributeValues={":lote_id": lote_id},
+    )
     return alerta
 
 
@@ -159,5 +176,5 @@ def procesar_alertas(lote: dict[str, Any], marcas: dict[str, str]) -> list[dict[
     for kit in lote["kits"]:
         for tipo in tipos_de_alerta(kit):
             if reclamar_alerta(kit["id_kit"], tipo, marcas["recibido"], lote["lote_id"]):
-                emitidas.append(emitir_alerta(kit, tipo, marcas))
+                emitidas.append(emitir_alerta(kit, tipo, marcas, lote["lote_id"]))
     return emitidas

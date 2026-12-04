@@ -11,7 +11,7 @@ extend-exclude = [".venv"]
 select = ["E", "W", "F", "I", "UP", "B", "ANN", "D1", "SIM"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["comun", "inferencia", "sync"]
+known-first-party = ["comun", "control", "inferencia", "sync"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

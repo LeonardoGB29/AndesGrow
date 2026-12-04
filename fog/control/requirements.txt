@@ -1,0 +1,4 @@
+# cliente http hacia la api de la nube
+httpx>=0.27,<1
+# publica las ordenes manuales en el broker local
+paho-mqtt>=2.1,<3

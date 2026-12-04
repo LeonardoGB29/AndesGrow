@@ -115,7 +115,9 @@ def obtener_estado(evento: comun.Evento) -> comun.Respuesta:
     """
     items = comun.escanear_todo(comun.tabla("TABLA_ESTADO"))
     kits = sorted(
-        (forma_kit(item) for item in items if not item["id_kit"].startswith("_")),
+        # sin "actualizado" el item solo lo creo el notificador (marca de alerta) y
+        # la proyeccion todavia no aplico el primer lote de ese kit
+        (forma_kit(item) for item in items if not item["id_kit"].startswith("_") and "actualizado" in item),
         key=lambda kit: kit["id_kit"],
     )
     ultimo = next((item for item in items if item["id_kit"] == comun.ITEM_ULTIMO_LOTE), None)
@@ -140,7 +142,7 @@ def obtener_estado_kit(evento: comun.Evento) -> comun.Respuesta:
     """
     id_kit = comun.kit_de_ruta(evento)
     item = comun.tabla("TABLA_ESTADO").get_item(Key={"id_kit": id_kit}).get("Item")
-    if item is None:
+    if item is None or "actualizado" not in item:
         raise comun.ErrorSolicitud(404, "kit no encontrado")
     return comun.respuesta(200, forma_kit(item))
 

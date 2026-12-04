@@ -27,10 +27,12 @@ flowchart LR
         M["mosquitto"]
         I["fog-inferencia<br/>FastAPI + Random Forest"]
         Y["fog-sync<br/>SQLite + cola offline"]
+        C["fog-control<br/>control plane"]
     end
     subgraph CLOUD["Cloud: AWS serverless"]
         G["API Gateway HTTP"]
-        L["Lambda ingest / estado / reporte"]
+        L["Lambda ingest / estado / reporte / control"]
+        Q["SNS + SQS<br/>persistencia, proyección, notificador"]
         D[("DynamoDB")]
         B[("S3")]
         N["SNS"]
@@ -47,19 +49,24 @@ flowchart LR
     Y -- "HTTPS lote cada 60 s" --> G
     G --> L
     L --> D
-    L --> B
-    L --> N
+    L --> Q
+    Q --> D
+    Q --> B
+    Q --> N
     E --> L
     L -.-> W
-    B -- "modelo .pkl" --> Y
+    C -- "GET /control (long polling) y ack" --> G
+    C -- "orden manual" --> M
+    C -. "config en SQLite" .-> I & Y
+    B -- "modelo .pkl" --> C
     F -- "GET /estado, /historial" --> G
 ```
 
 | Capa | Hardware o servicio | Componentes | Responsabilidad |
 |---|---|---|---|
 | Edge | 3 ESP32 con HL-69, DS18B20 y tensiómetro (MPS20N0040D + HX710B) | firmware PlatformIO (`edge/esp32-nodo`) | medir cada 10 s, publicar por MQTT, accionar el LED o relé según la orden |
-| Fog | 1 Raspberry Pi | `mosquitto`, `fog-inferencia`, `fog-sync` en Docker Compose | validar lecturas, decidir el riego con el Random Forest, detectar kits caídos, agregar lotes y guardarlos en una cola offline |
-| Cloud | AWS (cuenta propia, us-east-1) | API Gateway HTTP, Lambda (ingest, estado, reporte), DynamoDB, S3, SNS, EventBridge, CloudWatch | recibir lotes sin duplicados, guardar estado e historial, alertar por correo, reportes diarios, versionar el modelo |
+| Fog | 1 Raspberry Pi | `mosquitto`, `fog-inferencia`, `fog-sync` (data plane) y `fog-control` (control plane) en Docker Compose | validar lecturas, decidir el riego con el Random Forest, detectar kits caídos, agregar lotes y guardarlos en una cola offline; recibir de la nube configuración y comandos y aplicarlos |
+| Cloud | AWS (cuenta propia, us-east-2) | API Gateway HTTP, Lambda (ingest, persistencia, proyección, notificador, estado, reporte, control), SNS + SQS, DynamoDB, S3, EventBridge, CloudWatch | recibir lotes sin duplicados y repartirlos a consumidores desacoplados, guardar estado e historial, alertar por correo, reportes diarios, versionar el modelo, enviar configuración y comandos a los fogs |
 | Frontend | sitio estático en S3 | Vite + React + TanStack Router | mostrar la decisión por parcela, gráficos de 24 h, estado de las capas y alertas |
 
 Documentación detallada:
@@ -75,7 +82,7 @@ AndesGrow/
 ├── data/dataset_suelo.csv      lecturas reales del suelo (fuente del simulador)
 ├── docs/                       contrato, arquitectura, experimentos y resultados
 ├── edge/esp32-nodo/            firmware del ESP32 (PlatformIO, Arduino)
-├── fog/                        docker compose: mosquitto + fog-inferencia + fog-sync
+├── fog/                        docker compose: mosquitto + fog-inferencia + fog-sync + fog-control
 ├── cloud/                      lambdas, terraform y pruebas con moto
 ├── load/                       simulador de carga y scripts de experimentos
 └── frontend/                   app web glass blanco y verde
@@ -87,7 +94,7 @@ AndesGrow/
 |---|---|
 | Fog | Docker y Docker Compose (en la Raspberry Pi o en tu PC) |
 | Edge | PlatformIO (`pip install platformio`) y un cable USB |
-| Cloud | Terraform 1.11 o superior, AWS CLI y credenciales de la cuenta de AWS `205930638888` |
+| Cloud | Terraform 1.11 o superior, AWS CLI y credenciales de la cuenta de AWS `024882962295` |
 | Frontend | Node.js 20 o superior y npm |
 | Pruebas y experimentos | Python 3.12 (el modelo usa scikit-learn 1.6, sin wheels para 3.14) |
 
@@ -139,8 +146,8 @@ simulador interno no se mezcle con los ESP32. Cableado y calibración en
 
 ### 3. Cloud (AWS, cuenta propia)
 
-Con las credenciales de la cuenta `205930638888` cargadas en la terminal, y
-creados una sola vez el bucket del estado `andesgrow-tfstate-205930638888` y el
+Con las credenciales de la cuenta `024882962295` cargadas en la terminal, y
+creados una sola vez el bucket del estado `andesgrow-tfstate-024882962295` y el
 parámetro SecureString `/andesgrow/api_key` (pasos en
 [`cloud/README.md`](cloud/README.md#despliegue)):
 

@@ -29,7 +29,6 @@ class Config:
 
     parametros:
         db_path: archivo sqlite compartido con fog-inferencia.
-        model_path: ruta donde se deja el modelo descargado.
         fog_id: identificador de este nodo fog.
         kits: kits esperados en la parcela.
         api_url: base de la api de la nube; vacio para trabajar sin nube.
@@ -41,7 +40,6 @@ class Config:
         backoff_base_s: primera espera tras un fallo de envio.
         backoff_tope_s: espera maxima entre reintentos.
         http_timeout_s: tiempo maximo de espera de la nube.
-        intervalo_modelo_s: segundos entre consultas de version del modelo.
         retencion_horas: horas que se conservan los datos ya procesados.
         latido_path: archivo que se toca en cada vuelta para el healthcheck.
 
@@ -53,7 +51,6 @@ class Config:
     """
 
     db_path: str
-    model_path: Path
     fog_id: str
     kits: tuple[str, ...]
     api_url: str
@@ -65,7 +62,6 @@ class Config:
     backoff_base_s: float
     backoff_tope_s: float
     http_timeout_s: float
-    intervalo_modelo_s: float
     retencion_horas: float
     latido_path: Path
 
@@ -85,7 +81,6 @@ def cargar() -> Config:
     kits = os.getenv("KITS", KITS_PREDETERMINADOS).split(",")
     return Config(
         db_path=os.getenv("DB_PATH") or ruta_predeterminada(),
-        model_path=Path(os.getenv("MODEL_PATH", "inferencia/models/riego_temporal_rf.pkl")),
         fog_id=os.getenv("FOG_ID", "pi-01"),
         kits=tuple(kit.strip() for kit in kits if kit.strip()),
         api_url=os.getenv("API_URL", "").strip().rstrip("/"),
@@ -97,7 +92,6 @@ def cargar() -> Config:
         backoff_base_s=float(os.getenv("BACKOFF_BASE_S", "2")),
         backoff_tope_s=float(os.getenv("BACKOFF_TOPE_S", "60")),
         http_timeout_s=float(os.getenv("HTTP_TIMEOUT_S", "10")),
-        intervalo_modelo_s=float(os.getenv("INTERVALO_MODELO_S", "3600")),
         retencion_horas=float(os.getenv("RETENCION_HORAS", "72")),
         latido_path=Path(
             os.getenv("LATIDO_PATH") or Path(tempfile.gettempdir()) / "fog-sync.latido"

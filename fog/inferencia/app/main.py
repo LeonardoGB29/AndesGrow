@@ -37,6 +37,7 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 
+from comun import config_remota
 from comun.almacen import COLUMNAS_MEDIDA, Almacen
 from comun.tiempo import ahora_ms, hora_lima, iso_lima
 
@@ -127,15 +128,47 @@ def crear_servicio(config: Config) -> Servicio:
     return Servicio(config, almacen, motor, monitor, consumidor, simulador, http)
 
 
-def _vigilar(servicio: Servicio, parar: threading.Event) -> None:
-    """revisa periodicamente si algun kit dejo de reportar.
+def aplicar_config_remota(servicio: Servicio, version: int) -> int:
+    """aplica en caliente el cultivo que fijo la nube.
+
+    parametros:
+        servicio: servicio con el motor de decision y el almacen.
+        version: version de configuracion que ya esta aplicada (0 si ninguna).
+
+    que hace:
+        lee la configuracion que dejo fog-control en sqlite; si su version
+        cambio, fija el cultivo y el cultivo por kit (lo que ya no venga en la
+        configuracion vuelve al valor de las variables de entorno). el camino de
+        lecturas nunca espera a la nube: sin configuracion remota no cambia nada.
+
+    retorna:
+        la version aplicada despues de esta llamada.
+    """
+    remota = config_remota.leer(servicio.almacen)
+    nueva = remota.version if remota else 0
+    if nueva == version:
+        return version
+    config = servicio.config
+    cultivo = remota.cultivo if remota and remota.cultivo else config.cultivo
+    por_kit = config.cultivos_kit
+    if remota and remota.cultivos_kit is not None:
+        por_kit = remota.cultivos_kit
+    servicio.motor.fijar_cultivos(cultivo, por_kit)
+    registro.info("configuracion %s aplicada: cultivo %s, por kit %s", nueva, cultivo, por_kit)
+    return nueva
+
+
+def _vigilar(servicio: Servicio, parar: threading.Event, version_config: int) -> None:
+    """revisa periodicamente si algun kit dejo de reportar y si cambio la configuracion.
 
     parametros:
         servicio: servicio con el monitor de kits.
         parar: evento que detiene el bucle.
+        version_config: version de configuracion remota ya aplicada al arrancar.
 
     que hace:
-        llama a monitor.revisar cada medio ciclo y registra los kits caidos.
+        cada medio ciclo llama a monitor.revisar, registra los kits caidos y
+        aplica la configuracion remota si cambio.
 
     retorna:
         nada.
@@ -143,6 +176,10 @@ def _vigilar(servicio: Servicio, parar: threading.Event) -> None:
     while not parar.wait(servicio.config.ciclo_s / 2):
         for id_kit in servicio.monitor.revisar():
             registro.warning("kit caido: %s", id_kit)
+        try:
+            version_config = aplicar_config_remota(servicio, version_config)
+        except Exception:
+            registro.exception("no se pudo aplicar la configuracion remota")
 
 
 def restaurar_historial(motor: MotorDecision, almacen: Almacen, ahora: int) -> dict[str, int]:
@@ -213,11 +250,14 @@ async def ciclo_de_vida(aplicacion: FastAPI) -> AsyncIterator[None]:
     else:
         restauradas = restaurar_historial(servicio.motor, servicio.almacen, ahora_ms())
         registro.info("historial restaurado de sqlite: %s", restauradas or "sin lecturas")
+    version_config = aplicar_config_remota(servicio, 0)
     servicio.consumidor.iniciar()
     if servicio.simulador is not None:
         servicio.simulador.iniciar()
     parar = threading.Event()
-    threading.Thread(target=_vigilar, args=(servicio, parar), name="vigilante", daemon=True).start()
+    threading.Thread(
+        target=_vigilar, args=(servicio, parar, version_config), name="vigilante", daemon=True
+    ).start()
     yield
     parar.set()
     _detener(servicio)
@@ -520,11 +560,12 @@ def metricas(servicio: ServicioDep) -> dict[str, Any]:
         servicio: servicio en ejecucion.
 
     que hace:
-        lee de sqlite los contadores de inferencia y de fog-sync, el estado de
-        la cola, las latencias de e1 y las ultimas resincronizaciones.
+        lee de sqlite los contadores de inferencia, de fog-sync y de fog-control,
+        el estado de la cola, las latencias de e1, las ultimas resincronizaciones
+        y la version de configuracion que fijo la nube.
 
     retorna:
-        diccionario con contadores, cola, rtt y resincronizaciones.
+        diccionario con contadores, cola, rtt, resincronizaciones y config_version.
     """
     cola = servicio.almacen.consultar("SELECT estado, COUNT(*) AS n FROM cola GROUP BY estado")
     resincronizaciones = servicio.almacen.consultar(
@@ -537,4 +578,5 @@ def metricas(servicio: ServicioDep) -> dict[str, Any]:
         "cola": {fila["estado"]: int(fila["n"]) for fila in cola},
         "rtt": _resumen_rtt(servicio),
         "resincronizaciones": [dict(fila) for fila in resincronizaciones],
+        "config_version": config_remota.version_guardada(servicio.almacen),
     }
