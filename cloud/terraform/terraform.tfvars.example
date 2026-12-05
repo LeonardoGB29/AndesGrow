@@ -14,6 +14,10 @@ frontend_publico = true
 # fogs con cola de control: el FOG_ID de cada raspberry pi debe estar en la lista
 fog_ids = ["pi-01"]
 
+# bucket s3 del estado de terraform (el mismo de backend.tf). lo usa cicd.tf para
+# permitir que el rol andesgrow-ci-plan cree y borre el .tflock durante el plan
+bucket_estado_tf = "andesgrow-tfstate-205930638888"
+
 # opcionales (se muestran los valores por defecto)
 # cuenta_aws          = "205930638888"
 # region              = "us-east-1"
