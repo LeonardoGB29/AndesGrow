@@ -259,3 +259,28 @@ def test_lectura_atrasada_dentro_de_la_ventana_se_conserva() -> None:
     atrasada = (INICIO + timedelta(minutes=48)).isoformat(timespec="seconds")
     historial = motor.anotar("KIT_001", atrasada, _medidas(30.0))
     assert len(historial) == 13
+
+
+def test_fijar_cultivos_cambia_el_cultivo_sin_perder_el_historial() -> None:
+    """el control plane puede cambiar el cultivo en caliente.
+
+    parametros:
+        ninguno.
+
+    que hace:
+        siembra historial, cambia los cultivos y consulta.
+
+    retorna:
+        nada; falla si cambia mal el cultivo o se pierde el historial.
+    """
+    motor = MotorDecision("vid", {"KIT_002": "citrico"})
+    _sembrar(motor, "KIT_001", 30.0, minutos=5)
+    antes = len(motor._historiales["KIT_001"])  # noqa: SLF001
+
+    motor.fijar_cultivos("palta", {"KIT_003": "citrico", "KIT_009": "maiz"})
+
+    assert motor.cultivo_de("KIT_001") == "palta"
+    assert motor.cultivo_de("KIT_002") == "palta"
+    assert motor.cultivo_de("KIT_003") == "citrico"
+    assert motor.cultivo_de("KIT_009") == "palta"
+    assert len(motor._historiales["KIT_001"]) == antes  # noqa: SLF001

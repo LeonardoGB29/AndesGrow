@@ -4,7 +4,9 @@ Este documento es la fuente única de verdad para los mensajes que cruzan entre
 capas. Si un campo cambia, se cambia primero aquí y luego en el código.
 
 ```
-EDGE (ESP32)  --MQTT-->  FOG (Raspberry Pi)  --HTTPS-->  CLOUD (API Gateway + Lambda)  <--HTTPS--  FRONTEND
+EDGE (ESP32)  --MQTT-->  FOG (Raspberry Pi)  --HTTPS-->  CLOUD (API Gateway + Lambda + SNS/SQS)  <--HTTPS--  FRONTEND
+                         data plane:    lecturas, decisiones y lotes (fog -> nube)
+                         control plane: configuración y comandos (nube -> fog)
 ```
 
 ## 1. Convenciones
@@ -27,7 +29,7 @@ que una fila del dataset es una lectura válida sin transformar nada.
 | Tópico | Publica | QoS | Retenido | Contenido |
 |---|---|---|---|---|
 | `andesgrow/{id_kit}/lectura` | ESP32, cada 10 s | 1 | no | JSON de lectura (sección 3) |
-| `andesgrow/{id_kit}/orden` | fog-inferencia, una por lectura aceptada | 1 | no | JSON de orden (sección 4) |
+| `andesgrow/{id_kit}/orden` | fog-inferencia, una por lectura aceptada; fog-control, una por comando `riego_manual` | 1 | no | JSON de orden (sección 4) |
 | `andesgrow/{id_kit}/estado` | ESP32 | 1 | sí | texto plano `online` al conectar; `offline` como last will |
 | `andesgrow/{id_kit}/metricas` | ESP32, una por orden recibida | 0 | no | JSON de métrica de latencia (sección 5) |
 
@@ -118,8 +120,11 @@ El nodo también lo imprime por serial con el formato `rtt seq=1532 ms=57`.
 ## 6. API de la nube
 
 Base: el output `api_url` de Terraform (API Gateway HTTP API). Todas las
-respuestas son JSON. Las rutas `POST` exigen el header `x-api-key`; las `GET`
-son públicas para el frontend y tienen CORS habilitado.
+respuestas son JSON. Las rutas del fog (`POST /lotes`, `POST /lecturas`,
+`POST /decidir` y las de `GET`/`POST /control/{fog_id}`) exigen el header
+`x-api-key` con la clave del fog. Las rutas de administración del control plane
+(sección 8) exigen `x-api-key` con la clave **admin**, distinta de la del fog.
+Las `GET` de datos son públicas para el frontend y tienen CORS habilitado.
 
 | Método y ruta | Lambda | Uso |
 |---|---|---|
@@ -131,6 +136,11 @@ son públicas para el frontend y tienen CORS habilitado.
 | `GET /historial/{id_kit}?horas=24` | estado | serie temporal de un kit |
 | `GET /alertas?horas=24` | estado | alertas emitidas |
 | `GET /modelo/version` | estado | versión vigente del modelo y URL de descarga |
+| `GET /control/{fog_id}` | control | el fog consulta su configuración y comandos (sección 8) |
+| `POST /control/{fog_id}/ack` | control | el fog confirma comandos e informa su estado (sección 8) |
+| `PUT /control/{fog_id}/config` | control | admin: fija la configuración deseada de un fog (sección 8) |
+| `POST /control/comandos` | control | admin: envía un comando a un fog o a todos (sección 8) |
+| `GET /control/fogs` | control | admin: estado y último latido de cada fog (sección 8) |
 
 Errores: cuerpo `{"error":"mensaje en minusculas"}` con código 400 (cuerpo
 inválido), 401 (falta o no coincide `x-api-key`), 404 (kit o ruta inexistente)
@@ -168,13 +178,21 @@ Respuestas:
 
 | Código | Cuerpo | Significado para el fog |
 |---|---|---|
-| 200 | `{"ok":true,"lote_id":"pi-01-000123","duplicado":false}` | guardado; se marca enviado |
-| 409 | `{"ok":true,"lote_id":"pi-01-000123","duplicado":true}` | ya existía; se marca enviado |
+| 200 | `{"ok":true,"lote_id":"pi-01-000123","duplicado":false}` | **aceptado** (registrado y publicado para su procesamiento); se marca enviado |
+| 409 | `{"ok":true,"lote_id":"pi-01-000123","duplicado":true}` | ya había sido aceptado y publicado; se marca enviado |
 | 400 | `{"error":"..."}` | lote inválido; no se reintenta, se marca rechazado |
 | 401 | `{"error":"..."}` | clave incorrecta; se reintenta con backoff |
 | 5xx o sin respuesta | | se reintenta con backoff exponencial |
 
 El fog nunca borra un lote sin haber recibido 200 o 409.
+
+Desde que la nube está desacoplada con SNS y SQS, el 200 significa "aceptado",
+no "ya visible en `GET /estado`": persistencia, proyección de estado y alertas
+se procesan de forma asíncrona (normalmente en segundos). Si la nube falla
+entre registrar el lote y publicarlo, responde 5xx; el reintento del fog con el
+mismo `lote_id` lo vuelve a publicar y solo entonces responde 200, así que no
+se pierde ni se duplica ningún lote. Un 409 solo se responde cuando el lote ya
+fue publicado.
 
 ### 6.2 Lectura cruda (`POST /lecturas`, solo E2)
 
@@ -242,9 +260,99 @@ prefirmada válida por 15 minutos. Si no hay modelo, `version` y `url` son
 
 | Recurso | Clave | Contenido |
 |---|---|---|
-| DynamoDB `lotes` | pk `lote_id` | lote recibido y `recibido`; escritura condicional para idempotencia |
+| DynamoDB `lotes` | pk `lote_id` | lote recibido, `recibido` y `publicado` (`false` hasta que se publica en SNS); escritura condicional para idempotencia |
 | DynamoDB `estado_kits` | pk `id_kit` | último estado del kit (sección 6.4) y marcas de la última alerta por tipo (`alerta_{tipo}` y `alerta_{tipo}_lote`); el ítem `id_kit = "_ULTIMO_LOTE"` guarda el último lote recibido |
 | DynamoDB `series` | pk `id_kit`, sk `ts` | un punto por lote y kit (sección 6.5), atributo `ttl` a 30 días. Las alertas usan pk `ALERTAS` y sk `{ts}#{id_kit}`; las lecturas crudas de E2 usan pk `CRUDO#{id_kit}` |
 | S3 datos | `lotes/fecha=YYYY-MM-DD/{lote_id}.json` | lote crudo tal como llegó |
 | S3 datos | `reportes/{YYYY-MM-DD}.json` | resumen de 24 h por kit |
 | S3 datos | `modelos/riego_temporal_rf.pkl` | modelo versionado |
+| DynamoDB `fogs` | pk `fog_id` | configuración deseada (`config`, `config_version`), último estado informado (`estado`) y `ultimo_latido` |
+| SNS `telemetria` | atributos `tipo` y `fog_id` | cada lote aceptado: `{"lote":{...},"marcas":{...},"crudo":"..."}` (entrega cruda a las colas) |
+| SQS `persistencia`, `proyeccion`, `notificador` | una por consumidor, con DLQ | copia del mensaje de `telemetria`; los consumidores son idempotentes (entrega al menos una vez, sin orden) |
+| SNS `control` | atributos `fog_id` y `tipo` | comandos hacia los fogs |
+| SQS `control-{fog_id}` | una por fog, con DLQ, retención de 14 días | comandos pendientes de ese fog (y de `*`); filtro `{"fog_id":[fog,"*"]}` |
+
+Los atributos de alerta en `estado_kits` incluyen también `alerta_{tipo}_publicada`
+(el `lote_id` cuya alerta ya se emitió), que evita repetir el correo si SQS
+entrega dos veces el mismo mensaje.
+
+## 8. Control plane (nube a fog)
+
+El fog solo inicia conexiones hacia la nube (HTTPS con `x-api-key`); no necesita
+credenciales de AWS ni puertos abiertos. Hay dos mecanismos:
+
+- **Configuración deseada (por nivel):** el estado que debe tener el fog. Se
+  entrega en cada consulta, con una `version` que sube en cada cambio; el fog
+  aplica la que tenga una versión distinta de la suya.
+- **Comandos (por evento):** acciones puntuales (`riego_manual`, `modelo`) que
+  viajan por SNS → SQS y se entregan al menos una vez; el fog descarta los que
+  ya aplicó por su `id`.
+
+### 8.1 Configuración
+
+```json
+{"cultivo":"vid","cultivos_kit":{"KIT_002":"citrico"},"ventana_s":30}
+```
+
+| Campo | Tipo | Regla | Efecto en el fog |
+|---|---|---|---|
+| `cultivo` | texto | `palta`, `vid` o `citrico` | cultivo por defecto del motor de decisión |
+| `cultivos_kit` | objeto | clave `^KIT_[0-9]{3}$`, valor un cultivo válido | cultivo por kit (reemplaza al anterior) |
+| `ventana_s` | entero | de 10 a 3600 | segundos de cada ventana de agregación |
+
+Al menos un campo, y ningún otro. Lo que la configuración no trae vuelve al
+valor de las variables de entorno del fog (`CULTIVO`, `CULTIVOS_KIT`,
+`VENTANA_S`). El fog valida de nuevo lo que recibe: una configuración inválida
+se ignora y queda en el log. La aplica `fog-control` guardándola en SQLite;
+`fog-inferencia` y `fog-sync` la leen sin reiniciarse.
+
+### 8.2 Consulta del fog (`GET /control/{fog_id}?espera_s=10`)
+
+`espera_s` (0 a 10, por defecto 0) es el tiempo que la nube puede retener la
+respuesta esperando comandos (long polling).
+
+```json
+{"fog_id":"pi-01",
+ "config":{"version":3,"cultivo":"vid","ventana_s":30},
+ "comandos":[{"recibo":"AQEB...","id":"6f1c...","tipo":"riego_manual","fog_id":"pi-01",
+              "id_kit":"KIT_001","minutos":12,"creado":"2026-12-01T15:16:02Z"}],
+ "servidor_ts":"2026-12-01T15:16:09Z"}
+```
+
+- `config` es `null` si nadie fijó una configuración.
+- Cada comando lleva su `recibo` (para confirmarlo) y su `id` (para no aplicarlo
+  dos veces). Un comando entregado queda invisible 60 s: si no se confirma,
+  reaparece.
+- `404` si el `fog_id` no está declarado en `fog_ids` de Terraform.
+
+### 8.3 Comandos
+
+| `tipo` | Campos propios | Efecto en el fog |
+|---|---|---|
+| `config` | `version` | aviso de que hay configuración nueva; no necesita acción (la configuración se aplica por nivel) |
+| `modelo` | ninguno | consulta de inmediato `GET /modelo/version` y descarga si cambió; la nube lo envía a todos (`fog_id` `*`) cuando se sube un `.pkl` a `modelos/` |
+| `riego_manual` | `id_kit`, `minutos` (1 a 60) | publica en `andesgrow/{id_kit}/orden` una orden `regar` (sección 4) con `seq_ref` 0; solo para kits de `KITS` |
+
+Un comando de un tipo desconocido o con campos inválidos se confirma sin
+aplicarse, para que no vuelva a la cola.
+
+### 8.4 Confirmación (`POST /control/{fog_id}/ack`)
+
+```json
+{"recibos":["AQEB..."],"estado":{"config_version":3,"modelo_version":"3HL4kqtJlcpXroDTDmJ"}}
+```
+
+`recibos`: hasta 10 (puede ir vacía). `estado.config_version`: entero mayor o
+igual a 0. Respuesta 200 `{"ok":true,"borrados":1}`. La nube borra esos
+comandos de la cola y guarda `estado` y `ultimo_latido`; el fog confirma
+también sin comandos cada `CONTROL_LATIDO_S` segundos, como latido.
+
+### 8.5 Administración (clave admin)
+
+| Ruta | Cuerpo | Respuesta |
+|---|---|---|
+| `PUT /control/{fog_id}/config` | configuración (8.1) | `{"ok":true,"fog_id":"pi-01","config_version":4}`; publica un comando `config` |
+| `POST /control/comandos` | `{"fog_id":"pi-01" o "*","tipo":"riego_manual","id_kit":"KIT_001","minutos":12}` o `{"fog_id":"*","tipo":"modelo"}` | `{"ok":true,"comando":{...}}`; `riego_manual` exige un fog concreto |
+| `GET /control/fogs` | | `{"fogs":[{"fog_id","config_version","config","estado","ultimo_latido"}]}` |
+
+Con la clave del fog, estas rutas responden 401.

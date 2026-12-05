@@ -1,5 +1,6 @@
 # variables de entrada del despliegue de andesgrow en la cuenta propia de aws.
-# la clave api_key ya no es variable: se lee de ssm (/andesgrow/api_key).
+# las claves api_key y admin_key no son variables: se leen de ssm
+# (/andesgrow/api_key y /andesgrow/admin_key).
 
 variable "cuenta_aws" {
   description = "Id de la cuenta de AWS donde se despliega. El proveedor rechaza credenciales de cualquier otra cuenta."
@@ -83,4 +84,10 @@ variable "hora_resumen_local" {
     condition     = var.hora_resumen_local >= 0 && var.hora_resumen_local <= 23 && floor(var.hora_resumen_local) == var.hora_resumen_local
     error_message = "hora_resumen_local debe ser un entero entre 0 y 23."
   }
+}
+
+variable "fog_ids" {
+  description = "Nodos fog con cola de control. Cada FOG_ID del fog debe estar en la lista; agregar uno crea su cola y su suscripción (con el filtro por fog_id)."
+  type        = list(string)
+  default     = ["pi-01"]
 }

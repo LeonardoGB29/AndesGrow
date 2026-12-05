@@ -1,7 +1,7 @@
 """pruebas de la lambda reporte (resumen de 24 horas y correo diario).
 
 que hace:
-    carga lotes con la lambda ingest y comprueba el resumen por kit, el
+    carga lotes con la lambda ingest y los consumidores y comprueba el resumen por kit, el
     archivo en s3 y que el correo de sns salga una sola vez al dia.
 """
 
@@ -19,10 +19,11 @@ from ingest import handler as ingest
 from reporte import handler as reporte
 
 
-def cargar_dia(reloj: Reloj, evento: FabricaEvento) -> None:
+def cargar_dia(nube: Nube, reloj: Reloj, evento: FabricaEvento) -> None:
     """ingresa los lotes de un dia de prueba.
 
     parametros:
+        nube: recursos simulados.
         reloj: reloj falso.
         evento: fabrica de eventos.
 
@@ -36,6 +37,7 @@ def cargar_dia(reloj: Reloj, evento: FabricaEvento) -> None:
     """
     reloj.avanzar(hours=-30)
     ingest.lambda_handler(evento("POST /lotes", lote_ejemplo(1, kits=[kit_ejemplo(hum20_prom=90.0)])), None)
+    nube.procesar()
     reloj.avanzar(hours=27)
     pausa = {"accion": "vigilar", "minutos": 0, "estado_hidrico": "vigilancia"}
     ventanas: list[list[dict[str, Any]]] = [
@@ -47,6 +49,7 @@ def cargar_dia(reloj: Reloj, evento: FabricaEvento) -> None:
     for contador, kits in enumerate(ventanas, start=2):
         reloj.avanzar(hours=1)
         ingest.lambda_handler(evento("POST /lotes", lote_ejemplo(contador, kits=kits)), None)
+        nube.procesar()
 
 
 def leer_reporte(nube: Nube, fecha: str) -> dict[str, Any]:
@@ -80,7 +83,7 @@ def test_reporte_resume_24_horas_por_kit(nube: Nube, reloj: Reloj, evento: Fabri
     retorna:
         nada; falla si el resumen no coincide con lo calculado a mano.
     """
-    cargar_dia(reloj, evento)
+    cargar_dia(nube, reloj, evento)
     nube.correos()
     resultado = reporte.lambda_handler({}, None)
 
@@ -123,7 +126,7 @@ def test_resumen_por_sns_una_sola_vez_al_dia(nube: Nube, reloj: Reloj, evento: F
     retorna:
         nada; falla si hay mas de un correo por dia o si s3 no se actualiza.
     """
-    cargar_dia(reloj, evento)
+    cargar_dia(nube, reloj, evento)
     nube.correos()
 
     enviados = []

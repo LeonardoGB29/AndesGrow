@@ -19,9 +19,20 @@ import pytest
 from moto import mock_aws
 
 import comun
+from notificador import handler as notificador
+from persistencia import handler as persistencia
+from proyeccion import handler as proyeccion
 
 REGION = "us-east-1"
 API_KEY = "clave-de-prueba-0123456789"
+ADMIN_KEY = "clave-admin-de-prueba-0123456789"
+FOGS = ("pi-01", "pi-02")
+# consumidores de la telemetria, en el orden en que procesar() los invoca
+CONSUMIDORES = {
+    "persistencia": persistencia.lambda_handler,
+    "proyeccion": proyeccion.lambda_handler,
+    "notificador": notificador.lambda_handler,
+}
 ENTORNO = {
     "AWS_DEFAULT_REGION": REGION,
     "AWS_ACCESS_KEY_ID": "prueba",
@@ -30,8 +41,10 @@ ENTORNO = {
     "TABLA_LOTES": "prueba-lotes",
     "TABLA_ESTADO": "prueba-estado-kits",
     "TABLA_SERIES": "prueba-series",
+    "TABLA_FOGS": "prueba-fogs",
     "BUCKET_DATOS": "prueba-datos",
     "API_KEY": API_KEY,
+    "ADMIN_KEY": ADMIN_KEY,
     "CULTIVO": "palta",
     "ET0_MM_DIA": "5.2",
     "HORA_RESUMEN_LOCAL": "7",
@@ -81,8 +94,11 @@ class Nube:
         series: tabla dynamodb de series.
         s3: cliente de s3.
         bucket: nombre del bucket de datos.
+        fogs: tabla dynamodb de fogs (control plane).
         sqs: cliente de sqs.
         cola_url: cola suscrita al tema de alertas.
+        colas_telemetria: consumidor -> url de su cola, suscrita al tema de telemetria.
+        colas_control: fog_id -> url de su cola, suscrita al tema de control.
 
     que hace:
         agrupa lo que las pruebas inspeccionan despues de invocar un handler.
@@ -96,8 +112,45 @@ class Nube:
     series: Any
     s3: Any
     bucket: str
+    fogs: Any
     sqs: Any
     cola_url: str
+    colas_telemetria: dict[str, str]
+    colas_control: dict[str, str]
+
+    def procesar(self, consumidores: tuple[str, ...] = tuple(CONSUMIDORES)) -> dict[str, int]:
+        """hace de event source mapping: entrega a cada consumidor los mensajes de su cola.
+
+        parametros:
+            consumidores: consumidores a ejecutar, en orden.
+
+        que hace:
+            lee los mensajes visibles de la cola de cada consumidor, invoca su
+            handler con un evento de sqs y borra los que no reporta como fallidos,
+            igual que Lambda con ReportBatchItemFailures. los fallidos quedan
+            ocultos hasta que venza su visibilidad, como en aws.
+
+        retorna:
+            consumidor -> cantidad de mensajes que fallaron en esta pasada.
+        """
+        fallos: dict[str, int] = {}
+        for nombre in consumidores:
+            url, fallidos = self.colas_telemetria[nombre], 0
+            while mensajes := self.sqs.receive_message(QueueUrl=url, MaxNumberOfMessages=10).get("Messages", []):
+                evento = {
+                    "Records": [
+                        {"messageId": m["MessageId"], "receiptHandle": m["ReceiptHandle"], "body": m["Body"]}
+                        for m in mensajes
+                    ]
+                }
+                respuesta = CONSUMIDORES[nombre](evento, None)
+                con_fallo = {item["itemIdentifier"] for item in respuesta["batchItemFailures"]}
+                fallidos += len(con_fallo)
+                for mensaje in mensajes:
+                    if mensaje["MessageId"] not in con_fallo:
+                        self.sqs.delete_message(QueueUrl=url, ReceiptHandle=mensaje["ReceiptHandle"])
+            fallos[nombre] = fallidos
+        return fallos
 
     def correos(self) -> list[dict[str, Any]]:
         """lee los mensajes publicados en el tema de alertas.
@@ -159,6 +212,57 @@ def _crear_tabla(dynamo: Any, nombre: str, claves: list[tuple[str, str]]) -> Any
     )
 
 
+def _suscribir_cola(sns: Any, sqs: Any, tema: str, nombre: str, filtro: dict[str, Any] | None = None) -> str:
+    """crea una cola sqs y la suscribe a un tema con entrega sin envoltura.
+
+    parametros:
+        sns: cliente de sns.
+        sqs: cliente de sqs.
+        tema: arn del tema.
+        nombre: nombre de la cola.
+        filtro: politica de filtro sobre atributos del mensaje, si hay.
+
+    que hace:
+        activa RawMessageDelivery (el cuerpo es el mensaje publicado, como en terraform).
+
+    retorna:
+        la url de la cola.
+    """
+    url = sqs.create_queue(QueueName=nombre)["QueueUrl"]
+    arn = sqs.get_queue_attributes(QueueUrl=url, AttributeNames=["QueueArn"])["Attributes"]["QueueArn"]
+    atributos = {"RawMessageDelivery": "true"}
+    if filtro is not None:
+        atributos["FilterPolicy"] = json.dumps(filtro)
+    sns.subscribe(TopicArn=tema, Protocol="sqs", Endpoint=arn, Attributes=atributos)
+    return url
+
+
+def _crear_mensajeria(monkeypatch: pytest.MonkeyPatch) -> tuple[dict[str, str], dict[str, str]]:
+    """crea los temas de telemetria y control con sus colas.
+
+    parametros:
+        monkeypatch: fixture de pytest para definir las variables de entorno.
+
+    que hace:
+        una cola por consumidor de telemetria y una cola por fog en el tema de
+        control, filtrada por fog_id (el propio o "*").
+
+    retorna:
+        tupla (colas de telemetria, colas de control).
+    """
+    sns, sqs = boto3.client("sns"), boto3.client("sqs")
+    telemetria = sns.create_topic(Name="prueba-telemetria")["TopicArn"]
+    control = sns.create_topic(Name="prueba-control")["TopicArn"]
+    colas_telemetria = {nombre: _suscribir_cola(sns, sqs, telemetria, f"prueba-{nombre}") for nombre in CONSUMIDORES}
+    colas_control = {
+        fog: _suscribir_cola(sns, sqs, control, f"prueba-control-{fog}", {"fog_id": [fog, "*"]}) for fog in FOGS
+    }
+    monkeypatch.setenv("TOPIC_TELEMETRIA", telemetria)
+    monkeypatch.setenv("TOPIC_CONTROL", control)
+    monkeypatch.setenv("COLAS_CONTROL", json.dumps(colas_control))
+    return colas_telemetria, colas_control
+
+
 def _crear_tema_con_cola(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, str]:
     """crea el tema de alertas y una cola que recibe lo publicado.
 
@@ -189,7 +293,8 @@ def nube(monkeypatch: pytest.MonkeyPatch) -> Iterator[Nube]:
         monkeypatch: fixture de pytest para las variables de entorno.
 
     que hace:
-        fija el entorno, activa moto y crea tablas, bucket versionado y tema.
+        fija el entorno, activa moto y crea tablas, bucket versionado, el tema de
+        alertas y los temas de telemetria y control con sus colas.
 
     retorna:
         objeto nube con los recursos; al terminar apaga moto y limpia caches.
@@ -203,14 +308,18 @@ def nube(monkeypatch: pytest.MonkeyPatch) -> Iterator[Nube]:
         s3.create_bucket(Bucket=ENTORNO["BUCKET_DATOS"])
         s3.put_bucket_versioning(Bucket=ENTORNO["BUCKET_DATOS"], VersioningConfiguration={"Status": "Enabled"})
         sqs, cola_url = _crear_tema_con_cola(monkeypatch)
+        colas_telemetria, colas_control = _crear_mensajeria(monkeypatch)
         yield Nube(
             lotes=_crear_tabla(dynamo, ENTORNO["TABLA_LOTES"], [("lote_id", "HASH")]),
             estado=_crear_tabla(dynamo, ENTORNO["TABLA_ESTADO"], [("id_kit", "HASH")]),
             series=_crear_tabla(dynamo, ENTORNO["TABLA_SERIES"], [("id_kit", "HASH"), ("ts", "RANGE")]),
             s3=s3,
             bucket=ENTORNO["BUCKET_DATOS"],
+            fogs=_crear_tabla(dynamo, ENTORNO["TABLA_FOGS"], [("fog_id", "HASH")]),
             sqs=sqs,
             cola_url=cola_url,
+            colas_telemetria=colas_telemetria,
+            colas_control=colas_control,
         )
     comun.limpiar_cache()
 

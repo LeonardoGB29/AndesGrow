@@ -2,7 +2,9 @@
 
 que hace:
     comprueba el contrato de respuestas, la idempotencia, la validacion, la
-    api key, las alertas con deduplicacion y la recuperacion tras un fallo parcial.
+    api key y la recuperacion tras un fallo al publicar. los efectos de un lote
+    (s3, series, estado y alertas) los producen los consumidores de las colas;
+    aqui se ejecutan con nube.procesar() para verificar el recorrido completo.
 """
 
 from __future__ import annotations
@@ -17,7 +19,6 @@ from boto3.dynamodb.conditions import Key
 from conftest import FabricaEvento, Nube, Reloj
 from ejemplos import cuerpo_de, kit_caido, kit_ejemplo, lectura_ejemplo, lote_ejemplo
 
-import alertas
 import comun
 import decision
 from ingest import handler as ingest
@@ -53,7 +54,8 @@ def test_lote_feliz_guarda_todo(nube: Nube, reloj: Reloj, evento: FabricaEvento)
         evento: fabrica de eventos.
 
     que hace:
-        envia el lote del contrato y revisa respuesta, lotes, estado, series y s3.
+        envia el lote del contrato, comprueba que ingest solo lo registra y lo
+        publica, y luego deja actuar a los consumidores y revisa estado, series y s3.
 
     retorna:
         nada; falla si algun efecto no coincide con el contrato.
@@ -65,7 +67,10 @@ def test_lote_feliz_guarda_todo(nube: Nube, reloj: Reloj, evento: FabricaEvento)
     assert cuerpo_de(respuesta) == {"ok": True, "lote_id": "pi-01-000123", "duplicado": False}
     guardado = nube.lotes.get_item(Key={"lote_id": "pi-01-000123"})["Item"]
     assert guardado["recibido"] == RECIBIDO
-    assert guardado["procesado"] is True
+    assert guardado["publicado"] is True
+    assert nube.estado.scan()["Count"] == 0
+    assert nube.objetos("lotes/") == []
+    assert nube.procesar() == {"persistencia": 0, "proyeccion": 0, "notificador": 0}
     estado = comun.desde_decimal(nube.estado.get_item(Key={"id_kit": "KIT_001"})["Item"])
     assert estado["hum20_prom"] == 31.1
     assert estado["ultima_lectura"] == "2026-12-01T10:16:00"
@@ -98,8 +103,10 @@ def test_lote_duplicado_responde_409_sin_repetir_efectos(nube: Nube, reloj: Relo
     """
     lote = lote_ejemplo(kits=[kit_ejemplo(estado_hidrico="critico")])
     ingest.lambda_handler(evento("POST /lotes", lote), None)
+    nube.procesar()
     reloj.avanzar(minutes=30)
     respuesta = ingest.lambda_handler(evento("POST /lotes", lote), None)
+    nube.procesar()
 
     assert respuesta["statusCode"] == 409
     assert cuerpo_de(respuesta) == {"ok": True, "lote_id": "pi-01-000123", "duplicado": True}
@@ -232,6 +239,7 @@ def test_promedio_diminuto_se_guarda_redondeado(nube: Nube, reloj: Reloj, evento
     """
     kit = kit_ejemplo(hum20_prom=1e-200, hum40_prom=38.123456789012345)
     respuesta = ingest.lambda_handler(evento("POST /lotes", lote_ejemplo(kits=[kit])), None)
+    nube.procesar()
 
     assert respuesta["statusCode"] == 200
     estado = comun.desde_decimal(nube.estado.get_item(Key={"id_kit": "KIT_001"})["Item"])
@@ -251,11 +259,11 @@ def test_fallo_interno_responde_500_y_deja_la_marca_de_la_alarma(
         nube: recursos simulados.
         reloj: reloj falso.
         evento: fabrica de eventos.
-        monkeypatch: fixture de pytest para hacer fallar la escritura en s3.
+        monkeypatch: fixture de pytest para hacer fallar la publicacion en sns.
         caplog: fixture de pytest que captura los logs.
 
     que hace:
-        fuerza un error al guardar el lote crudo y compara la frase registrada
+        fuerza un error al publicar el lote y compara la frase registrada
         con el patron del filtro de metricas de terraform, porque lambda cuenta
         esa invocacion como exitosa y la alarma depende de ese texto.
 
@@ -263,21 +271,21 @@ def test_fallo_interno_responde_500_y_deja_la_marca_de_la_alarma(
         nada; falla si no responde 500 o si el log y el filtro dejan de coincidir.
     """
 
-    def _s3_caido(*_: object) -> None:
-        """simula un fallo de s3.
+    def _sns_caido(*_: object) -> None:
+        """simula un fallo de sns.
 
         parametros:
             _: argumentos ignorados.
 
         que hace:
-            lanza un error como lo haria s3 sin servicio.
+            lanza un error como lo haria sns sin servicio.
 
         retorna:
             nada; siempre lanza RuntimeError.
         """
-        raise RuntimeError("s3 sin servicio")
+        raise RuntimeError("sns sin servicio")
 
-    monkeypatch.setattr(ingest, "guardar_crudo", _s3_caido)
+    monkeypatch.setattr(ingest, "publicar_lote", _sns_caido)
     with caplog.at_level(logging.ERROR, logger="andesgrow"):
         respuesta = ingest.lambda_handler(evento("POST /lotes", lote_ejemplo()), None)
 
@@ -304,6 +312,7 @@ def test_alerta_por_estado_critico(nube: Nube, reloj: Reloj, evento: FabricaEven
     """
     kits = [kit_ejemplo(estado_hidrico="critico", minutos=25), kit_ejemplo("KIT_003")]
     ingest.lambda_handler(evento("POST /lotes", lote_ejemplo(kits=kits)), None)
+    nube.procesar()
 
     (correo,) = nube.correos()
     assert "KIT_001" in correo["Subject"]
@@ -330,6 +339,7 @@ def test_alerta_por_kit_caido(nube: Nube, reloj: Reloj, evento: FabricaEvento) -
         nada; falla si la alerta no tiene la forma del contrato.
     """
     ingest.lambda_handler(evento("POST /lotes", lote_ejemplo(kits=[kit_caido("KIT_002")])), None)
+    nube.procesar()
 
     (correo,) = nube.correos()
     assert correo["Message"].startswith("KIT_002 sin lecturas, revisar sensor")
@@ -355,16 +365,19 @@ def test_deduplicacion_de_alertas_10_minutos(nube: Nube, reloj: Reloj, evento: F
         nada; falla si la cantidad de correos por momento no es 1, 1 y 1.
     """
     ingest.lambda_handler(evento("POST /lotes", lote_ejemplo(1, kits=[kit_caido()])), None)
+    nube.procesar()
     assert len(nube.correos()) == 1
 
     reloj.avanzar(minutes=5)
     kits = [kit_caido(), kit_ejemplo("KIT_001", estado_hidrico="critico")]
     ingest.lambda_handler(evento("POST /lotes", lote_ejemplo(2, kits=kits)), None)
+    nube.procesar()
     (correo,) = nube.correos()
     assert "KIT_001" in correo["Subject"]
 
     reloj.avanzar(minutes=5)
     ingest.lambda_handler(evento("POST /lotes", lote_ejemplo(3, kits=[kit_caido()])), None)
+    nube.procesar()
     (correo,) = nube.correos()
     assert "KIT_002" in correo["Subject"]
     assert len(puntos_de(nube, "ALERTAS")) == 3
@@ -388,6 +401,7 @@ def test_lotes_del_mismo_segundo_no_repiten_la_alerta(nube: Nube, reloj: Reloj, 
     primero = ingest.lambda_handler(evento("POST /lotes", lote_ejemplo(1, kits=[kit_caido()])), None)
     reloj.avanzar(milliseconds=200)
     segundo = ingest.lambda_handler(evento("POST /lotes", lote_ejemplo(2, kits=[kit_caido()])), None)
+    nube.procesar()
 
     assert (primero["statusCode"], segundo["statusCode"]) == (200, 200)
     assert len(nube.correos()) == 1
@@ -418,6 +432,7 @@ def test_alertas_de_distinto_tipo_en_el_mismo_segundo_se_registran_ambas(
     reloj.avanzar(milliseconds=200)
     critico = kit_ejemplo("KIT_001", estado_hidrico="critico")
     ingest.lambda_handler(evento("POST /lotes", lote_ejemplo(2, kits=[critico])), None)
+    nube.procesar()
 
     assert len(nube.correos()) == 2
     assert [alerta["tipo"] for alerta in puntos_de(nube, "ALERTAS")] == ["kit_caido", "estres_hidrico"]
@@ -442,6 +457,7 @@ def test_kit_caido_no_pisa_ultimas_medidas(nube: Nube, reloj: Reloj, evento: Fab
     reloj.avanzar(minutes=1)
     caido = lote_ejemplo(2, kits=[kit_caido("KIT_001")], creado="2026-12-01T10:17:00")
     ingest.lambda_handler(evento("POST /lotes", caido), None)
+    nube.procesar()
 
     estado = comun.desde_decimal(nube.estado.get_item(Key={"id_kit": "KIT_001"})["Item"])
     assert (estado["hum20_prom"], estado["hum40_prom"]) == (31.1, 38.0)
@@ -454,10 +470,10 @@ def test_kit_caido_no_pisa_ultimas_medidas(nube: Nube, reloj: Reloj, evento: Fab
     assert estado["actualizado"] == "2026-12-01T15:17:02Z"
 
 
-def test_reintento_tras_fallo_parcial_no_pierde_ni_duplica(
+def test_reintento_tras_fallo_al_publicar_no_pierde_ni_duplica(
     nube: Nube, reloj: Reloj, evento: FabricaEvento, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """si la lambda falla a la mitad, el reintento del fog completa el lote.
+    """si sns falla despues de registrar el lote, el reintento del fog lo publica.
 
     parametros:
         nube: recursos simulados.
@@ -466,18 +482,18 @@ def test_reintento_tras_fallo_parcial_no_pierde_ni_duplica(
         monkeypatch: fixture de pytest para simular la caida de sns.
 
     que hace:
-        hace fallar las alertas en el primer intento, reintenta con el reloj
+        hace fallar la publicacion en el primer intento, reintenta con el reloj
         adelantado y luego envia el lote una tercera vez.
 
     retorna:
-        nada; falla si los codigos no son 500, 200 y 409, si se pierde la
-        alerta o si se duplica algun punto.
+        nada; falla si los codigos no son 500, 200 y 409, si el lote se publica
+        mas de una vez o si no conserva las marcas del primer intento.
     """
     lote = lote_ejemplo(kits=[kit_ejemplo(estado_hidrico="critico")])
-    original = alertas.procesar_alertas
+    original = ingest.publicar_lote
 
     def _sns_caido(*_: object) -> None:
-        """simula un fallo de la etapa de alertas.
+        """simula un fallo de sns.
 
         parametros:
             _: argumentos ignorados.
@@ -490,12 +506,17 @@ def test_reintento_tras_fallo_parcial_no_pierde_ni_duplica(
         """
         raise RuntimeError("sns sin servicio")
 
-    monkeypatch.setattr(alertas, "procesar_alertas", _sns_caido)
+    monkeypatch.setattr(ingest, "publicar_lote", _sns_caido)
     primero = ingest.lambda_handler(evento("POST /lotes", lote), None)
-    monkeypatch.setattr(alertas, "procesar_alertas", original)
+    assert nube.lotes.get_item(Key={"lote_id": "pi-01-000123"})["Item"]["publicado"] is False
+    assert nube.procesar() == {"persistencia": 0, "proyeccion": 0, "notificador": 0}
+    assert nube.estado.scan()["Count"] == 0
+
+    monkeypatch.setattr(ingest, "publicar_lote", original)
     reloj.avanzar(seconds=30)
     segundo = ingest.lambda_handler(evento("POST /lotes", lote), None)
     tercero = ingest.lambda_handler(evento("POST /lotes", lote), None)
+    nube.procesar()
 
     assert (primero["statusCode"], segundo["statusCode"], tercero["statusCode"]) == (500, 200, 409)
     assert cuerpo_de(primero) == {"error": "error interno del servidor"}
@@ -523,6 +544,7 @@ def test_lotes_del_mismo_segundo_conservan_un_punto_cada_uno(nube: Nube, reloj: 
     ingest.lambda_handler(evento("POST /lotes", lote_ejemplo(1)), None)
     reloj.avanzar(milliseconds=200)
     ingest.lambda_handler(evento("POST /lotes", lote_ejemplo(2)), None)
+    nube.procesar()
 
     assert [punto["lote_id"] for punto in puntos_de(nube, "KIT_001")] == ["pi-01-000001", "pi-01-000002"]
 

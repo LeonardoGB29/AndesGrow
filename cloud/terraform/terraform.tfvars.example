@@ -1,6 +1,7 @@
 # copia este archivo como terraform.tfvars (esta en .gitignore) y completa los valores.
 # despliegue en la cuenta propia 205930638888, region us-east-1.
-# la clave del fog no va aqui: terraform la lee de ssm en /andesgrow/api_key.
+# las claves no van aqui: terraform las lee de ssm en /andesgrow/api_key (fog) y
+# /andesgrow/admin_key (administracion del control plane).
 
 # correo que recibe alertas y resumen diario; hay que confirmar el correo de sns
 email_alertas = "equipo@example.com"
@@ -9,6 +10,13 @@ email_alertas = "equipo@example.com"
 # false: bucket privado y frontend en local (npm run dev), para cuando la
 # cuenta bloquea el acceso publico de s3.
 frontend_publico = true
+
+# fogs con cola de control: el FOG_ID de cada raspberry pi debe estar en la lista
+fog_ids = ["pi-01"]
+
+# bucket s3 del estado de terraform (el mismo de backend.tf). lo usa cicd.tf para
+# permitir que el rol andesgrow-ci-plan cree y borre el .tflock durante el plan
+bucket_estado_tf = "andesgrow-tfstate-205930638888"
 
 # opcionales (se muestran los valores por defecto)
 # cuenta_aws          = "205930638888"

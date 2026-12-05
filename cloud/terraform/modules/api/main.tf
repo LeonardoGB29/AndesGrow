@@ -1,15 +1,17 @@
-# api gateway http api con las 8 rutas del contrato (seccion 6) y una ruta $default
+# api gateway http api con las rutas del contrato (secciones 6 y 8) y una ruta $default
 # para que una ruta desconocida reciba el 404 con el cuerpo del contrato.
 
 locals {
   integraciones = {
-    ingest = var.lambda_ingest_arn
-    estado = var.lambda_estado_arn
+    ingest  = var.lambda_ingest_arn
+    estado  = var.lambda_estado_arn
+    control = var.lambda_control_arn
   }
 
   nombres_lambdas = {
-    ingest = var.lambda_ingest_nombre
-    estado = var.lambda_estado_nombre
+    ingest  = var.lambda_ingest_nombre
+    estado  = var.lambda_estado_nombre
+    control = var.lambda_control_nombre
   }
 
   # routeKey => lambda que la atiende; las lambdas enrutan por este mismo texto
@@ -22,6 +24,15 @@ locals {
     "GET /historial/{id_kit}" = "estado"
     "GET /alertas"            = "estado"
     "GET /modelo/version"     = "estado"
+
+    # control plane: las rutas del fog usan x-api-key; las de administracion,
+    # la clave de administrador (las verifica la lambda control)
+    "GET /control/{fog_id}"        = "control"
+    "POST /control/{fog_id}/ack"   = "control"
+    "PUT /control/{fog_id}/config" = "control"
+    "POST /control/comandos"       = "control"
+    "GET /control/fogs"            = "control"
+
     # cualquier otra ruta: la lambda estado no la conoce y responde
     # 404 {"error":"ruta no encontrada"} en vez del {"message":"Not Found"} de api gateway
     "$default" = "estado"
@@ -36,7 +47,7 @@ resource "aws_apigatewayv2_api" "http" {
   # el frontend llama desde el sitio estatico de s3 o desde localhost
   cors_configuration {
     allow_origins = var.cors_origenes
-    allow_methods = ["GET", "POST", "OPTIONS"]
+    allow_methods = ["GET", "POST", "PUT", "OPTIONS"]
     allow_headers = ["content-type", "x-api-key"]
     max_age       = 3600
   }

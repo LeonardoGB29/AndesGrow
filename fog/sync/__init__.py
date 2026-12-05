@@ -1,4 +1,4 @@
-"""servicio fog-sync: cola offline, subida de lotes y descarga del modelo.
+"""servicio fog-sync: cola offline y subida de lotes (data plane).
 
 parametros:
     ninguno.

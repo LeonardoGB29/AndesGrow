@@ -162,12 +162,32 @@ class MotorDecision:
         retorna:
             nada.
         """
-        self._cultivo = cultivo if cultivo in model.cultivos else "palta"
-        self._cultivos_kit = {
-            kit: nombre for kit, nombre in (cultivos_kit or {}).items() if nombre in model.cultivos
-        }
         self._historiales: defaultdict[str, list[dict[str, Any]]] = defaultdict(list)
         self._candado = threading.Lock()
+        self.fijar_cultivos(cultivo, cultivos_kit)
+
+    def fijar_cultivos(self, cultivo: str, cultivos_kit: Mapping[str, str] | None = None) -> None:
+        """cambia el cultivo por defecto y el de cada kit sin perder el historial.
+
+        parametros:
+            cultivo: cultivo por defecto.
+            cultivos_kit: cultivo por kit (opcional); reemplaza al anterior.
+
+        que hace:
+            valida los cultivos contra los que conoce el modelo (uno desconocido
+            cae a palta o se omite). lo usa el arranque y, en caliente, la
+            configuracion que fija la nube por fog-control.
+
+        retorna:
+            nada. efecto secundario: la proxima decision usa los cultivos nuevos.
+        """
+        with self._candado:
+            self._cultivo = cultivo if cultivo in model.cultivos else "palta"
+            self._cultivos_kit = {
+                kit: nombre
+                for kit, nombre in (cultivos_kit or {}).items()
+                if nombre in model.cultivos
+            }
 
     def cultivo_de(self, kit: str) -> str:
         """da el cultivo configurado para un kit.

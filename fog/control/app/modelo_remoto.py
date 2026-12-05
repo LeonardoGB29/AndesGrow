@@ -4,7 +4,8 @@ parametros:
     ninguno (la api y MODEL_PATH llegan desde la configuracion).
 
 que hace:
-    cada hora fog-sync pregunta por get /modelo/version; si la version cambio baja
+    cada hora (o al recibir un comando "modelo") fog-control pregunta por
+    get /modelo/version; si la version cambio baja
     el .pkl de la url prefirmada a un temporal y lo mueve con reemplazo atomico a
     MODEL_PATH, donde fog-inferencia lo detecta por mtime y lo recarga.
 

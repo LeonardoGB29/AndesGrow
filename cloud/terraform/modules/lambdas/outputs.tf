@@ -1,4 +1,5 @@
-# salidas del modulo lambdas, indexadas por ingest, estado y reporte.
+# salidas del modulo lambdas, indexadas por ingest, estado, reporte, persistencia,
+# proyeccion, notificador y control.
 
 output "arns" {
   description = "ARN de cada Lambda."

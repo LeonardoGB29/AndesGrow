@@ -10,6 +10,7 @@ que hace:
 from __future__ import annotations
 
 import base64
+import hmac
 import json
 import logging
 import os
@@ -34,6 +35,7 @@ HORAS_POR_DEFECTO = 24
 HORAS_MAXIMAS = 168
 PK_ALERTAS = "ALERTAS"
 ITEM_ULTIMO_LOTE = "_ULTIMO_LOTE"
+PROMEDIOS = ("hum20_prom", "hum40_prom", "tension20_prom", "temp_prom")
 # frase del log de un fallo inesperado; el filtro de metricas de terraform
 # (modulo monitoring) la busca tal cual para alimentar la alarma
 MARCA_FALLO = "fallo inesperado"
@@ -257,6 +259,28 @@ def leer_json(evento: Evento) -> dict[str, Any]:
     return datos
 
 
+def verificar_clave(evento: Evento, variable: str) -> None:
+    """comprueba el header x-api-key contra una clave guardada en el entorno.
+
+    parametros:
+        evento: evento con payload v2.
+        variable: nombre de la variable de entorno con la clave esperada
+            (API_KEY para el fog, ADMIN_KEY para las rutas de administracion).
+
+    que hace:
+        compara en tiempo constante la clave recibida con la esperada; si la
+        variable esta vacia rechaza todo.
+
+    retorna:
+        nada; lanza ErrorSolicitud 401 si la clave falta o no coincide.
+    """
+    esperada = os.environ.get(variable, "")
+    cabeceras = {clave.lower(): valor for clave, valor in (evento.get("headers") or {}).items()}
+    recibida = cabeceras.get("x-api-key", "")
+    if not esperada or not hmac.compare_digest(recibida.encode(), esperada.encode()):
+        raise ErrorSolicitud(401, "api key ausente o incorrecta")
+
+
 def horas_solicitadas(evento: Evento) -> int:
     """lee el parametro horas de la consulta.
 
@@ -397,6 +421,33 @@ def _paginar(operacion: Callable[..., dict[str, Any]], argumentos: dict[str, Any
         pagina = operacion(**argumentos, ExclusiveStartKey=pagina["LastEvaluatedKey"])
         items.extend(pagina.get("Items", []))
     return items
+
+
+def procesar_registros_sqs(evento: Evento, procesar: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
+    """aplica una funcion a cada mensaje de un lote de sqs y reporta los que fallan.
+
+    parametros:
+        evento: evento de sqs con la lista Records.
+        procesar: funcion que recibe el cuerpo json (ya como dict) de un mensaje y
+            lanza una excepcion si no pudo procesarlo.
+
+    que hace:
+        procesa los mensajes uno por uno; un mensaje con fallo no detiene a los
+        demas. con ReportBatchItemFailures solo los fallidos vuelven a la cola y,
+        tras maxReceiveCount intentos, pasan a la cola de mensajes fallidos.
+        los fallos se registran con MARCA_FALLO para la alarma de terraform.
+
+    retorna:
+        respuesta de lambda con batchItemFailures (vacia si todo salio bien).
+    """
+    fallidos: list[dict[str, str]] = []
+    for registro_sqs in evento.get("Records", []):
+        try:
+            procesar(json.loads(registro_sqs["body"]))
+        except Exception:
+            registro.exception("%s al procesar el mensaje %s", MARCA_FALLO, registro_sqs.get("messageId"))
+            fallidos.append({"itemIdentifier": registro_sqs["messageId"]})
+    return {"batchItemFailures": fallidos}
 
 
 def atender(

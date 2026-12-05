@@ -16,7 +16,13 @@ variable "retencion_logs_dias" {
 }
 
 variable "api_key" {
-  description = "Clave del header x-api-key que valida la Lambda ingest."
+  description = "Clave del header x-api-key que valida ingest y las rutas del fog de control."
+  type        = string
+  sensitive   = true
+}
+
+variable "admin_key" {
+  description = "Clave del header x-api-key de las rutas de administración del control plane."
   type        = string
   sensitive   = true
 }
@@ -36,8 +42,13 @@ variable "tabla_series" {
   type        = string
 }
 
+variable "tabla_fogs" {
+  description = "Nombre de la tabla de fogs (control plane)."
+  type        = string
+}
+
 variable "arns_tablas" {
-  description = "ARN de las tablas, indexado por lotes, estado y series."
+  description = "ARN de las tablas, indexado por lotes, estado, series y fogs."
   type        = map(string)
 }
 
@@ -69,4 +80,29 @@ variable "et0_mm_dia" {
 variable "hora_resumen_local" {
   description = "Hora de Lima desde la que se envía el resumen diario."
   type        = number
+}
+
+variable "topic_telemetria_arn" {
+  description = "ARN del tema SNS donde ingest publica cada lote aceptado."
+  type        = string
+}
+
+variable "topic_control_arn" {
+  description = "ARN del tema SNS de comandos para los fogs."
+  type        = string
+}
+
+variable "colas_telemetria_arns" {
+  description = "ARN de la cola de cada consumidor de telemetría, indexado por persistencia, proyeccion y notificador."
+  type        = map(string)
+}
+
+variable "colas_control_arns" {
+  description = "ARN de la cola de control de cada fog."
+  type        = map(string)
+}
+
+variable "colas_control_urls" {
+  description = "URL de la cola de control de cada fog."
+  type        = map(string)
 }

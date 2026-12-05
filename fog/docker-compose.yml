@@ -1,4 +1,6 @@
-# capa fog de andesgrow: broker mqtt, inferencia local y sincronizacion con la nube.
+# capa fog de andesgrow: broker mqtt y dos planos.
+#   data plane:    fog-inferencia (lecturas -> decision local) y fog-sync (lotes -> nube)
+#   control plane: fog-control (configuracion, comandos y modelo desde la nube)
 # uso: cp .env.example .env && docker compose up --build
 # las imagenes funcionan en amd64 (pc) y arm64 (raspberry pi os de 64 bits).
 
@@ -72,13 +74,10 @@ services:
       dockerfile: sync/Dockerfile
     restart: unless-stopped
     depends_on:
-      # espera a que fog-inferencia termine de cargar o entrenar el modelo, para
-      # no descargar el de la nube mientras se entrena el local
       fog-inferencia:
         condition: service_healthy
     environment:
       DB_PATH: /data/andesgrow.db
-      MODEL_PATH: /data/riego_temporal_rf.pkl
       LATIDO_PATH: /tmp/fog-sync.latido
       KITS: ${KITS:-KIT_001,KIT_002,KIT_003}
       FOG_ID: ${FOG_ID:-pi-01}
@@ -91,7 +90,6 @@ services:
       BACKOFF_BASE_S: ${BACKOFF_BASE_S:-2}
       BACKOFF_TOPE_S: ${BACKOFF_TOPE_S:-60}
       HTTP_TIMEOUT_S: ${HTTP_TIMEOUT_S:-10}
-      INTERVALO_MODELO_S: ${INTERVALO_MODELO_S:-3600}
       RETENCION_HORAS: ${RETENCION_HORAS:-72}
     volumes:
       - fog-data:/data
@@ -104,6 +102,51 @@ services:
         - python
         - -c
         - "import os, sys, time; sys.exit(time.time() - os.path.getmtime('/tmp/fog-sync.latido') > 60)"
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  fog-control:
+    build:
+      context: .
+      dockerfile: control/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+      # espera a que fog-inferencia termine de cargar o entrenar el modelo, para
+      # no descargar el de la nube mientras se entrena el local
+      fog-inferencia:
+        condition: service_healthy
+    environment:
+      DB_PATH: /data/andesgrow.db
+      MODEL_PATH: /data/riego_temporal_rf.pkl
+      LATIDO_PATH: /tmp/fog-control.latido
+      MQTT_HOST: mosquitto
+      MQTT_PORT: "1883"
+      KITS: ${KITS:-KIT_001,KIT_002,KIT_003}
+      FOG_ID: ${FOG_ID:-pi-01}
+      API_URL: ${API_URL:-}
+      API_KEY: ${API_KEY:-}
+      CONTROL_ESPERA_S: ${CONTROL_ESPERA_S:-10}
+      CONTROL_LATIDO_S: ${CONTROL_LATIDO_S:-60}
+      INTERVALO_MODELO_S: ${INTERVALO_MODELO_S:-3600}
+      BACKOFF_BASE_S: ${BACKOFF_BASE_S:-2}
+      BACKOFF_TOPE_S: ${BACKOFF_TOPE_S:-60}
+      HTTP_TIMEOUT_S: ${HTTP_TIMEOUT_S:-10}
+    volumes:
+      - fog-data:/data
+    networks:
+      - fog
+    healthcheck:
+      # el bucle toca el archivo de latido en cada vuelta (como maximo cada CONTROL_ESPERA_S + backoff);
+      # si lleva 120 s sin tocarlo esta colgado
+      test:
+        - CMD
+        - python
+        - -c
+        - "import os, sys, time; sys.exit(time.time() - os.path.getmtime('/tmp/fog-control.latido') > 120)"
       interval: 15s
       timeout: 5s
       retries: 3

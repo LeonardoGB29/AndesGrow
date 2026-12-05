@@ -15,11 +15,17 @@ output "tabla_series" {
   value       = aws_dynamodb_table.series.name
 }
 
+output "tabla_fogs" {
+  description = "Nombre de la tabla de fogs (control plane)."
+  value       = aws_dynamodb_table.fogs.name
+}
+
 output "arns" {
-  description = "ARN de cada tabla, indexado por lotes, estado y series. Lo usan las políticas IAM de las Lambdas."
+  description = "ARN de cada tabla, indexado por lotes, estado, series y fogs. Lo usan las políticas IAM de las Lambdas."
   value = {
     lotes  = aws_dynamodb_table.lotes.arn
     estado = aws_dynamodb_table.estado_kits.arn
     series = aws_dynamodb_table.series.arn
+    fogs   = aws_dynamodb_table.fogs.arn
   }
 }

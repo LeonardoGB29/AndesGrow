@@ -53,3 +53,6 @@ docs/resultados/*
 .idea
 .DS_Store
 *.sw?
+
+# planes de terraform (pueden contener valores sensibles)
+*.tfplan

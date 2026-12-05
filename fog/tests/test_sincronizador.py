@@ -18,6 +18,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from comun import config_remota
 from comun.almacen import Almacen
 from sync.app import main as bucle
 from sync.app.cola import Cola
@@ -34,14 +35,13 @@ def _config(tmp_path: Path, api_url: str = "") -> Config:
         api_url: base de la api de la nube; vacio para trabajar sin nube.
 
     que hace:
-        usa ventanas de 60 s y deja el latido y el modelo en la carpeta temporal.
+        usa ventanas de 60 s y deja el latido en la carpeta temporal.
 
     retorna:
         la configuracion.
     """
     return Config(
         db_path=str(tmp_path / "fog.db"),
-        model_path=tmp_path / "riego_temporal_rf.pkl",
         fog_id="pi-01",
         kits=("KIT_001", "KIT_002", "KIT_003"),
         api_url=api_url,
@@ -53,7 +53,6 @@ def _config(tmp_path: Path, api_url: str = "") -> Config:
         backoff_base_s=2,
         backoff_tope_s=60,
         http_timeout_s=1,
-        intervalo_modelo_s=3600,
         retencion_horas=72,
         latido_path=tmp_path / "fog-sync.latido",
     )
@@ -147,3 +146,45 @@ def test_aviso_cuando_el_contador_de_lotes_empieza_de_cero(
     with httpx.Client() as http, caplog.at_level("WARNING", logger="sync.app.main"):
         bucle.Sincronizador(_config(tmp_path, api_url), almacen, http)
     assert any("000001" in registro.getMessage() for registro in caplog.records) == avisa
+
+
+def test_la_ventana_remota_se_aplica_en_caliente_y_se_revierte(
+    almacen: Almacen, tmp_path: Path, monotono: RelojFalso
+) -> None:
+    """la ventana que fija la nube se usa sin reiniciar y se revierte al quitarla.
+
+    parametros:
+        almacen: base sqlite temporal.
+        tmp_path: carpeta temporal de pytest.
+        monotono: reloj monotono falso.
+
+    que hace:
+        guarda una configuracion con ventana de 20 s, avanza el reloj y luego
+        guarda otra sin ventana.
+
+    retorna:
+        nada; falla si la ventana no cambia a 20 s y vuelve a 60 s tras el cierre previsto.
+    """
+    with httpx.Client() as http:
+        sincronizador = bucle.Sincronizador(_config(tmp_path), almacen, http)
+        cola = Cola(almacen)
+        config_remota.guardar(almacen, 1, {"ventana_s": 20})
+        monotono.ahora = 5.0
+        sincronizador.paso()
+        monotono.ahora = 25.0
+        sincronizador.paso()
+        assert cola.contar() == 1
+
+        config_remota.guardar(almacen, 2, {"cultivo": "vid"})
+        monotono.ahora = 26.0
+        sincronizador.paso()
+        monotono.ahora = 45.0
+        sincronizador.paso()
+        assert cola.contar() == 2
+        # el cierre ya programado ocurre; desde ahi la ventana vuelve a ser de 60 s
+        monotono.ahora = 104.0
+        sincronizador.paso()
+        assert cola.contar() == 2
+        monotono.ahora = 105.0
+        sincronizador.paso()
+        assert cola.contar() == 3
