@@ -287,7 +287,7 @@ rechazados.
 
 ## Capa cloud: AWS serverless
 
-La nube corre en la cuenta propia de AWS `024882962295` (`us-east-2`) y se
+La nube corre en la cuenta propia de AWS `205930638888` (`us-east-1`) y se
 despliega con Terraform (`cloud/terraform/`), con el estado remoto en S3. Cada
 Lambda tiene su propio rol IAM de mínimo privilegio. Las claves se leen de SSM:
 `/andesgrow/api_key` (rutas del fog) y `/andesgrow/admin_key` (rutas de

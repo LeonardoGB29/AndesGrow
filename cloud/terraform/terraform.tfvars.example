@@ -1,5 +1,5 @@
 # copia este archivo como terraform.tfvars (esta en .gitignore) y completa los valores.
-# despliegue en la cuenta propia 024882962295, region us-east-2.
+# despliegue en la cuenta propia 205930638888, region us-east-1.
 # las claves no van aqui: terraform las lee de ssm en /andesgrow/api_key (fog) y
 # /andesgrow/admin_key (administracion del control plane).
 
@@ -15,8 +15,8 @@ frontend_publico = true
 fog_ids = ["pi-01"]
 
 # opcionales (se muestran los valores por defecto)
-# cuenta_aws          = "024882962295"
-# region              = "us-east-2"
+# cuenta_aws          = "205930638888"
+# region              = "us-east-1"
 # proyecto            = "andesgrow"
 # cors_origenes       = ["*"]
 # retencion_logs_dias = 7
