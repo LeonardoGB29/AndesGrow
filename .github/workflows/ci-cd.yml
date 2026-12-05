@@ -66,6 +66,8 @@ jobs:
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_PLAN }}
           aws-region: ${{ vars.AWS_REGION }}
+      # fmt va antes de generar terraform.tfvars, que no sigue el formato de terraform
+      - run: terraform fmt -check -recursive
       - name: crear terraform.tfvars desde las variables del repo
         run: |
           cat > terraform.tfvars <<EOF
@@ -73,7 +75,6 @@ jobs:
           fog_ids          = ${{ vars.FOG_IDS }}
           bucket_estado_tf = "${{ vars.BUCKET_ESTADO_TF }}"
           EOF
-      - run: terraform fmt -check -recursive
       - run: terraform init -input=false
       - run: terraform validate
       - run: terraform plan -input=false -lock-timeout=5m -no-color
