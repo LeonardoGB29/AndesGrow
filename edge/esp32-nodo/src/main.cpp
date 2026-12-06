@@ -16,14 +16,10 @@
 #include <sys/time.h>
 #include <time.h>
 
-// se usa la ruta relativa porque el sdk de espressif trae otros archivos llamados
-// config.h; si la copia local no existe o no es la del nodo, se cae al ejemplo.
-#if __has_include("../include/config.h")
-#include "../include/config.h"
-#endif
-#ifndef ANDESGROW_CONFIG_H
-#include "../include/config.example.h"
-#endif
+#include "configuracion.h"
+#include "hardware.h"
+#include "interfaz.h"
+#include "red.h"
 
 // medidas de un ciclo, con los mismos campos del contrato; nan indica sensor con falla.
 struct Lectura {
@@ -42,6 +38,7 @@ struct Orden {
   bool revisar;
   uint32_t minutos;
   uint32_t seq_ref;
+  char accion[INTERFAZ_TAM_TEXTO];
 };
 
 // registro de una lectura enviada, para calcular el rtt cuando llega su orden.
@@ -57,6 +54,10 @@ static const size_t TAM_TOPICO = 48;
 // valores crudos de 24 bits que el hx710b solo entrega si esta desconectado o saturado.
 static const long HX710B_CRUDO_MAXIMO = 0x7FFFFFL;
 static const long HX710B_CRUDO_MINIMO = -0x800000L;
+// mayor numero de kit que se asigna solo (KIT_001 a KIT_999).
+static const int NUMERO_KIT_MAXIMO = 999;
+// tiempo que se escuchan los estados retenidos de los kits al pedir nombre.
+static const uint32_t ESPERA_RETENIDOS_MS = 1500;
 
 static WiFiClient cliente_wifi;
 static PubSubClient mqtt(cliente_wifi);
@@ -72,6 +73,15 @@ static char topico_metricas[TAM_TOPICO];
 static uint32_t seq_actual = 0;
 static Envio envios[TAM_BUFFER_RTT];
 static size_t indice_envio = 0;
+
+// red wifi e ip del fog: de la nvs (portal) o, si no hay, de config.h.
+static ConfigRed red;
+// lo que muestra la pantalla: envios, ultima lectura y ultima orden.
+static EstadoNodo estado_ui;
+// hardware detectado al arrancar y sensores que se leen (los demas se estiman).
+static Hardware hw;
+static bool tiene_ds18b20 = false;
+static bool tiene_tensiometro = false;
 
 static bool valvula_abierta = false;
 static uint32_t riego_inicio_ms = 0;
@@ -128,17 +138,17 @@ static float acotar(float valor, float minimo, float maximo) {
 }
 
 // arma los cuatro topicos mqtt del nodo a partir de su identificador.
-// parametros: ninguno (usa el id del kit de config.h).
+// parametros: ninguno (usa el nombre del kit de la nvs o de config.h).
 // retorna: nada; efecto secundario: llena los buffers globales de topicos.
 static void armar_topicos() {
-  snprintf(topico_lectura, TAM_TOPICO, "andesgrow/%s/lectura", ID_KIT);
-  snprintf(topico_orden, TAM_TOPICO, "andesgrow/%s/orden", ID_KIT);
-  snprintf(topico_estado, TAM_TOPICO, "andesgrow/%s/estado", ID_KIT);
-  snprintf(topico_metricas, TAM_TOPICO, "andesgrow/%s/metricas", ID_KIT);
+  snprintf(topico_lectura, TAM_TOPICO, "andesgrow/%s/lectura", red.id_kit);
+  snprintf(topico_orden, TAM_TOPICO, "andesgrow/%s/orden", red.id_kit);
+  snprintf(topico_estado, TAM_TOPICO, "andesgrow/%s/estado", red.id_kit);
+  snprintf(topico_metricas, TAM_TOPICO, "andesgrow/%s/metricas", red.id_kit);
 }
 
 // mantiene la conexion wifi sin bloquear el ciclo principal.
-// parametros: ninguno (usa la red y la clave de config.h).
+// parametros: ninguno (usa la red guardada por el portal o la de config.h).
 // retorna: true si el wifi esta conectado; si no, lanza un intento cada
 // WIFI_REINTENTO_MS y retorna false de inmediato.
 bool conectar_wifi() {
@@ -153,14 +163,74 @@ bool conectar_wifi() {
   }
   primer_intento = false;
   ultimo_intento_ms = ahora;
-  Serial.printf("wifi: conectando a %s\n", WIFI_SSID);
+  // estado del intento anterior: 1 red no encontrada, 4 fallo (suele ser la clave),
+  // 6 desconectado (aun negociando o rechazado por el router).
+  Serial.printf("wifi: conectando a %s (estado anterior=%d)\n", red.ssid, WiFi.status());
   WiFi.disconnect();
-  WiFi.begin(WIFI_SSID, WIFI_CLAVE);
+  WiFi.begin(red.ssid, red.clave);
   return false;
 }
 
+void al_recibir_orden(char* topico, uint8_t* carga, unsigned int largo);
+
+// anota el kit de un topico andesgrow/{id_kit}/estado como nombre ya usado.
+// parametros: topico, topico recibido; ocupados, numeros de kit ya vistos (indice = numero).
+static void anotar_kit_ocupado(const char* topico, bool* ocupados) {
+  const char* inicio = strchr(topico, '/');
+  const char* fin = inicio != nullptr ? strchr(inicio + 1, '/') : nullptr;
+  if (fin == nullptr || static_cast<size_t>(fin - inicio - 1) >= RED_TAM_KIT) {
+    return;
+  }
+  char id_kit[RED_TAM_KIT];
+  snprintf(id_kit, sizeof(id_kit), "%.*s", static_cast<int>(fin - inicio - 1), inicio + 1);
+  if (red_kit_valido(id_kit)) {
+    ocupados[atoi(id_kit + 4)] = true;
+  }
+}
+
+// le pone nombre a un kit nuevo: lee del broker los estados retenidos de los kits que
+// ya existen (andesgrow/+/estado; cada kit deja "online" u "offline" retenido) y toma
+// el primer KIT_NNN libre, que queda guardado en la nvs. si dos kits nuevos arrancan a
+// la vez podrian elegir el mismo: conviene encenderlos de a uno, o corregir en el portal.
+// parametros: ninguno. retorna: nada; si no logra conectar, se reintenta despues.
+static void asignar_nombre() {
+  static bool ocupados[NUMERO_KIT_MAXIMO + 1];
+  memset(ocupados, 0, sizeof(ocupados));
+  char id_cliente[RED_TAM_NOMBRE_AP + 8];
+  snprintf(id_cliente, sizeof(id_cliente), "%s-nuevo", red.nombre_ap);
+  if (!mqtt.connect(id_cliente)) {
+    Serial.printf("nombre: sin conexion al broker, estado=%d\n", mqtt.state());
+    return;
+  }
+  mqtt.setCallback([](char* topico, uint8_t*, unsigned int) {
+    anotar_kit_ocupado(topico, ocupados);
+  });
+  mqtt.subscribe("andesgrow/+/estado");
+  uint32_t inicio = millis();
+  while (millis() - inicio < ESPERA_RETENIDOS_MS) {
+    mqtt.loop();
+    delay(10);
+  }
+  mqtt.disconnect();
+  mqtt.setCallback(al_recibir_orden);
+
+  for (int numero = 1; numero <= NUMERO_KIT_MAXIMO; numero++) {
+    if (ocupados[numero]) {
+      continue;
+    }
+    char id_kit[RED_TAM_KIT];
+    snprintf(id_kit, sizeof(id_kit), "KIT_%03d", numero);
+    if (red_guardar_kit(red, id_kit)) {
+      armar_topicos();
+      Serial.printf("nombre: asignado %s\n", red.id_kit);
+    }
+    return;
+  }
+  Serial.println("nombre: no quedan nombres libres");
+}
+
 // mantiene la sesion con el broker mqtt del fog.
-// parametros: ninguno (usa host, puerto e id del kit de config.h).
+// parametros: ninguno (usa host y puerto del broker y el nombre del kit).
 // retorna: true si hay sesion activa. si no la hay y ya paso MQTT_REINTENTO_MS,
 // intenta conectar registrando el last will "offline" retenido (qos 1); al
 // lograrlo publica "online" retenido y se suscribe a la orden con qos 1.
@@ -181,13 +251,20 @@ bool conectar_mqtt() {
   }
   primer_intento = false;
   ultimo_intento_ms = ahora;
-  if (!mqtt.connect("andesgrow-" ID_KIT, topico_estado, 1, true, "offline")) {
+  if (red.id_kit[0] == '\0') {
+    // un kit nuevo primero se pone nombre; la sesion normal se abre en el intento siguiente.
+    asignar_nombre();
+    return false;
+  }
+  char id_cliente[RED_TAM_KIT + 12];
+  snprintf(id_cliente, sizeof(id_cliente), "andesgrow-%s", red.id_kit);
+  if (!mqtt.connect(id_cliente, topico_estado, 1, true, "offline")) {
     Serial.printf("mqtt: sin conexion, estado=%d\n", mqtt.state());
     return false;
   }
   mqtt.publish(topico_estado, "online", true);
   mqtt.subscribe(topico_orden, 1);
-  Serial.printf("mqtt: conectado a %s:%d\n", MQTT_HOST, MQTT_PUERTO);
+  Serial.printf("mqtt: conectado a %s:%d\n", red.mqtt_host, MQTT_PUERTO);
   return true;
 }
 
@@ -196,10 +273,18 @@ bool conectar_mqtt() {
 // retorna: nada; efecto secundario: deja pedida la primera conversion de temperatura.
 static void iniciar_sensores() {
   analogReadResolution(12);
-  sonda_suelo.begin();
-  // la conversion tarda unos 750 ms; se pide sin esperar y se recoge en el ciclo siguiente.
-  sonda_suelo.setWaitForConversion(false);
-  sonda_suelo.requestTemperatures();
+  if (TIENE_DS18B20 != 0) {
+    sonda_suelo.begin();
+    // en modo automatico se usa la sonda solo si responde en el bus onewire.
+    tiene_ds18b20 = TIENE_DS18B20 == 1 || sonda_suelo.getDeviceCount() > 0;
+    // la conversion tarda unos 750 ms; se pide sin esperar y se recoge en el ciclo siguiente.
+    sonda_suelo.setWaitForConversion(false);
+    sonda_suelo.requestTemperatures();
+  }
+  tiene_tensiometro = hw.tensiometro;
+  if (!tiene_tensiometro) {
+    return;
+  }
   // ganancia 128 = 25 pulsos de reloj, que en el hx710b selecciona la entrada diferencial.
   tensiometro.begin(PIN_HX710B_DOUT, PIN_HX710B_SCK, 128);
   // la libreria deja dout sin pull-up en el esp32; se activa para que un cable
@@ -257,12 +342,22 @@ static float leer_tension() {
   return acotar(cbar, 0.0f, 100.0f);
 }
 
-// estima la tension a 40 cm, donde el kit no tiene tensiometro.
-// parametros: humedad_40cm, humedad volumetrica a 40 cm en porcentaje.
+// estima la tension de una profundidad sin tensiometro (siempre 40 cm; 20 cm si
+// TIENE_TENSIOMETRO vale 0).
+// parametros: humedad, humedad volumetrica a esa profundidad en porcentaje.
 // retorna: tension en cbar con la curva de retencion del contrato; nan si la humedad es nan.
-static float estimar_tension_40cm(float humedad_40cm) {
-  float seco = 1.0f - humedad_40cm / 100.0f;
+static float estimar_tension(float humedad) {
+  float seco = 1.0f - humedad / 100.0f;
   return 100.0f * seco * seco;
+}
+
+static float radiacion_solar(float hora);
+
+// estima la temperatura del suelo cuando el kit no tiene ds18b20 (TIENE_DS18B20 en 0).
+// parametros: hora, hora local decimal.
+// retorna: grados celsius con el mismo ciclo diario del modo simulado, sin ruido.
+static float estimar_temp_suelo(float hora) {
+  return 15.0f + 9.0f * radiacion_solar(hora);
 }
 
 // estima la temperatura del aire, que el kit no mide.
@@ -274,16 +369,20 @@ static float estimar_temp_ambiente(float temp_suelo, float hora) {
 
 // lee los tres sensores del nodo y arma la lectura.
 // parametros: ninguno (usa los pines y la calibracion de config.h).
-// retorna: struct lectura con humedad, temperatura y tension, mas los dos campos
-// estimados; valores nan si un sensor falla.
+// retorna: struct lectura con humedad, temperatura y tension, mas los campos
+// estimados (incluidos los de sensores que el kit no tiene, segun TIENE_* de
+// config.h); valores nan si un sensor falla.
 Lectura leer_sensores() {
   Lectura lectura;
   lectura.humedad_20cm = leer_humedad(PIN_HL69_20CM, HL69_20CM_ADC_SECO, HL69_20CM_ADC_HUMEDO);
-  lectura.humedad_40cm = leer_humedad(PIN_HL69_40CM, HL69_40CM_ADC_SECO, HL69_40CM_ADC_HUMEDO);
-  lectura.temp_suelo = leer_temperatura_suelo();
-  lectura.tension_20cm = leer_tension();
-  lectura.tension_40cm = estimar_tension_40cm(lectura.humedad_40cm);
-  lectura.temp_ambiente = estimar_temp_ambiente(lectura.temp_suelo, hora_local_decimal());
+  lectura.humedad_40cm =
+      TIENE_HL69_40CM ? leer_humedad(PIN_HL69_40CM, HL69_40CM_ADC_SECO, HL69_40CM_ADC_HUMEDO)
+                      : lectura.humedad_20cm;
+  float hora = hora_local_decimal();
+  lectura.temp_suelo = tiene_ds18b20 ? leer_temperatura_suelo() : estimar_temp_suelo(hora);
+  lectura.tension_20cm = tiene_tensiometro ? leer_tension() : estimar_tension(lectura.humedad_20cm);
+  lectura.tension_40cm = estimar_tension(lectura.humedad_40cm);
+  lectura.temp_ambiente = estimar_temp_ambiente(lectura.temp_suelo, hora);
   return lectura;
 }
 
@@ -308,7 +407,7 @@ static float ruido(float amplitud) {
 // parametros: ninguno (toma el numero final del id del kit).
 // retorna: horas de desfase; 0 para el primer kit.
 static float desfase_del_kit() {
-  const char* guion = strrchr(ID_KIT, '_');
+  const char* guion = strrchr(red.id_kit, '_');
   int numero = guion != nullptr ? atoi(guion + 1) : 1;
   return (numero - 1) * SIM_DESFASE_HORAS_POR_KIT;
 }
@@ -363,12 +462,41 @@ static int64_t buscar_envio(uint32_t seq) {
 // retorna: true si se publico. no publica (retorna false) si algun sensor fallo,
 // si el reloj aun no esta sincronizado por ntp o si no hay sesion mqtt.
 // efectos secundarios: incrementa el seq y registra el envio para medir el rtt.
+// anota para la pantalla que una lectura no se pudo enviar y por que.
+// parametros: motivo, texto corto (cabe en INTERFAZ_TAM_TEXTO).
+static void anotar_fallo(const char* motivo) {
+  estado_ui.no_enviadas++;
+  snprintf(estado_ui.motivo_fallo, sizeof(estado_ui.motivo_fallo), "%s", motivo);
+}
+
+// anota para la pantalla la lectura que acaba de salir.
+static void anotar_envio(const Lectura& lectura) {
+  estado_ui.enviadas++;
+  estado_ui.ultimo_seq = seq_actual;
+  estado_ui.ultimo_envio_ms = millis();
+  estado_ui.motivo_fallo[0] = '\0';
+  estado_ui.esperando_orden = true;
+  estado_ui.espera_desde_ms = estado_ui.ultimo_envio_ms;
+  estado_ui.hum20 = lectura.humedad_20cm;
+  estado_ui.hum40 = lectura.humedad_40cm;
+  estado_ui.temp_suelo = lectura.temp_suelo;
+  estado_ui.tension20 = lectura.tension_20cm;
+  estado_ui.tension40 = lectura.tension_40cm;
+  estado_ui.temp_aire = lectura.temp_ambiente;
+}
+
 bool publicar_lectura(const Lectura& lectura) {
   if (!lectura_completa(lectura)) {
     Serial.println("lectura descartada: un sensor no respondio");
+    anotar_fallo("sensor");
     return false;
   }
-  if (!reloj_sincronizado() || !mqtt.connected()) {
+  if (!reloj_sincronizado()) {
+    anotar_fallo("sin hora");
+    return false;
+  }
+  if (!mqtt.connected()) {
+    anotar_fallo(WiFi.status() == WL_CONNECTED ? "sin MQTT" : "sin WiFi");
     return false;
   }
   char timestamp[20];
@@ -376,7 +504,7 @@ bool publicar_lectura(const Lectura& lectura) {
   int64_t ts_envio_ms = ahora_epoca_ms();
 
   JsonDocument doc;
-  doc["id_kit"] = ID_KIT;
+  doc["id_kit"] = red.id_kit;
   doc["seq"] = seq_actual;
   doc["ts_envio_ms"] = ts_envio_ms;
   doc["timestamp"] = timestamp;
@@ -395,8 +523,10 @@ bool publicar_lectura(const Lectura& lectura) {
   // de modo que el fog puede detectar huecos; la suscripcion a la orden si usa qos 1.
   if (!mqtt.publish(topico_lectura, reinterpret_cast<const uint8_t*>(carga), largo, false)) {
     Serial.println("mqtt: no se pudo publicar la lectura");
+    anotar_fallo("publicar");
     return false;
   }
+  anotar_envio(lectura);
   recordar_envio(seq_actual, ts_envio_ms);
   seq_actual++;
   return true;
@@ -449,7 +579,7 @@ void aplicar_orden(const Orden& orden) {
 // retorna: orden con valida en false si el json no se puede leer o le faltan
 // accion, minutos o seq_ref con el tipo del contrato.
 static Orden interpretar_orden(const uint8_t* carga, unsigned int largo) {
-  Orden orden = {false, false, false, 0, 0};
+  Orden orden = {false, false, false, 0, 0, ""};
   JsonDocument doc;
   if (deserializeJson(doc, carga, largo) != DeserializationError::Ok) {
     return orden;
@@ -464,23 +594,25 @@ static Orden interpretar_orden(const uint8_t* carga, unsigned int largo) {
   orden.revisar = strcmp(accion, "revisar") == 0;
   orden.minutos = doc["minutos"].as<uint32_t>();
   orden.seq_ref = doc["seq_ref"].as<uint32_t>();
+  snprintf(orden.accion, sizeof(orden.accion), "%s", accion);
   return orden;
 }
 
 // calcula y reporta el tiempo de ida y vuelta de una orden (experimento e1).
 // parametros: seq_ref, lectura que origino la orden; ts_recepcion_ms, epoca en ms de llegada.
-// retorna: nada. si el seq sigue en el buffer imprime "rtt seq=<n> ms=<n>" por
-// serial y publica la metrica del contrato en el topico de metricas (qos 0).
-static void reportar_rtt(uint32_t seq_ref, int64_t ts_recepcion_ms) {
+// retorna: el rtt en ms, o -1 si ese seq ya no esta en el buffer. si lo encuentra
+// imprime "rtt seq=<n> ms=<n>" por serial y publica la metrica del contrato en el
+// topico de metricas (qos 0).
+static long reportar_rtt(uint32_t seq_ref, int64_t ts_recepcion_ms) {
   int64_t ts_envio_ms = buscar_envio(seq_ref);
   if (ts_envio_ms < 0) {
-    return;
+    return -1;
   }
   long rtt_ms = static_cast<long>(ts_recepcion_ms - ts_envio_ms);
   Serial.printf("rtt seq=%u ms=%ld\n", static_cast<unsigned>(seq_ref), rtt_ms);
 
   JsonDocument doc;
-  doc["id_kit"] = ID_KIT;
+  doc["id_kit"] = red.id_kit;
   doc["seq_ref"] = seq_ref;
   doc["rtt_ms"] = rtt_ms;
   doc["ts_envio_ms"] = ts_envio_ms;
@@ -488,6 +620,16 @@ static void reportar_rtt(uint32_t seq_ref, int64_t ts_recepcion_ms) {
   char carga[160];
   size_t largo = serializeJson(doc, carga, sizeof(carga));
   mqtt.publish(topico_metricas, reinterpret_cast<const uint8_t*>(carga), largo, false);
+  return rtt_ms;
+}
+
+// anota para la pantalla la orden recibida y libera el dibujo que esperaba por ella.
+static void anotar_orden(const Orden& orden, long rtt_ms) {
+  estado_ui.ordenes++;
+  snprintf(estado_ui.accion, sizeof(estado_ui.accion), "%s", orden.accion);
+  estado_ui.minutos = orden.minutos;
+  estado_ui.rtt_ms = rtt_ms;
+  estado_ui.esperando_orden = false;
 }
 
 // atiende los mensajes mqtt entrantes; pubsubclient la llama desde mqtt.loop().
@@ -506,8 +648,23 @@ void al_recibir_orden(char* topico, uint8_t* carga, unsigned int largo) {
     Serial.println("orden descartada: json invalido");
     return;
   }
-  reportar_rtt(orden.seq_ref, ts_recepcion_ms);
+  long rtt_ms = reportar_rtt(orden.seq_ref, ts_recepcion_ms);
   aplicar_orden(orden);
+  anotar_orden(orden, rtt_ms);
+}
+
+// deja la valvula cerrada, avisa al fog que el nodo sale de linea y abre el portal
+// de configuracion wifi. no retorna: el portal reinicia el esp32 al terminar.
+// parametros: ninguno.
+[[noreturn]] static void abrir_portal() {
+  fijar_valvula(false);
+  if (mqtt.connected()) {
+    // una desconexion limpia no dispara el last will, por eso se publica a mano.
+    mqtt.publish(topico_estado, "offline", true);
+    mqtt.disconnect();
+  }
+  interfaz_portal(red);
+  red_abrir_portal(red);
 }
 
 // obtiene las medidas del ciclo segun el modo compilado.
@@ -524,8 +681,20 @@ void setup() {
   Serial.begin(115200);
   pinMode(PIN_VALVULA, OUTPUT);
   fijar_valvula(false);
+  pinMode(PIN_BOTON_PORTAL, INPUT_PULLUP);
   randomSeed(esp_random());
+  hw = hardware_detectar();
+  red = red_cargar();
+  // con un kit sin nombre los topicos quedan incompletos hasta que asignar_nombre los rearma.
   armar_topicos();
+  estado_ui.id_kit = red.id_kit;
+  estado_ui.ssid = red.ssid;
+  estado_ui.fog_host = red.mqtt_host;
+  interfaz_iniciar(hw, red);
+  if (!red_configurada(red)) {
+    Serial.println("wifi: no hay red configurada; se abre el portal");
+    abrir_portal();
+  }
   if (!MODO_SIMULADO) {
     iniciar_sensores();
   }
@@ -535,12 +704,27 @@ void setup() {
   configTzTime(ZONA_HORARIA, NTP_SERVIDOR_LOCAL, NTP_SERVIDOR);
   // plazo de apertura del socket tcp, en segundos; sin esto el cliente espera 3 s.
   cliente_wifi.setTimeout(MQTT_TIMEOUT_S);
-  mqtt.setServer(MQTT_HOST, MQTT_PUERTO);
+  // pubsubclient guarda el puntero: red es global y vive todo el programa.
+  mqtt.setServer(red.mqtt_host, MQTT_PUERTO);
   mqtt.setCallback(al_recibir_orden);
   mqtt.setBufferSize(MQTT_BUFFER_BYTES);
   mqtt.setKeepAlive(MQTT_KEEPALIVE_S);
   mqtt.setSocketTimeout(MQTT_TIMEOUT_S);
-  Serial.printf("andesgrow %s modo=%s\n", ID_KIT, MODO_SIMULADO ? "simulado" : "real");
+  Serial.printf("andesgrow %s modo=%s pantalla=%s tensiometro=%d hl69_40cm=%d ds18b20=%d fog=%s\n",
+                red.id_kit[0] != '\0' ? red.id_kit : "(sin nombre)",
+                MODO_SIMULADO ? "simulado" : "real", hardware_nombre_pantalla(hw.pantalla),
+                tiene_tensiometro, TIENE_HL69_40CM, tiene_ds18b20, red.mqtt_host);
+  Serial.printf("portal: mantener BOOT 3 s; red %s\n", red.nombre_ap);
+}
+
+// copia a la pantalla el estado que cambia sin eventos: conexion, reloj y valvula.
+static void actualizar_estado_ui() {
+  estado_ui.mqtt = mqtt.connected();
+  estado_ui.reloj = reloj_sincronizado();
+  estado_ui.valvula = valvula_abierta;
+  uint32_t transcurrido = millis() - riego_inicio_ms;
+  estado_ui.riego_resta_ms =
+      valvula_abierta && transcurrido < riego_duracion_ms ? riego_duracion_ms - transcurrido : 0;
 }
 
 // ciclo principal sin esperas bloqueantes.
@@ -549,6 +733,11 @@ void setup() {
 // publica una lectura cada PERIODO_PUBLICACION_MS.
 void loop() {
   static uint32_t ultima_publicacion_ms = 0;
+  uint32_t presionado_ms = 0;
+  EventoBoton evento = red_leer_boton(presionado_ms);
+  if (evento == EventoBoton::largo) {
+    abrir_portal();
+  }
   // la valvula se revisa antes de reconectar porque un intento de conexion al
   // broker puede bloquear unos segundos.
   actualizar_valvula();
@@ -560,4 +749,6 @@ void loop() {
     ultima_publicacion_ms = ahora;
     publicar_lectura(obtener_lectura());
   }
+  actualizar_estado_ui();
+  interfaz_atender(estado_ui, evento, presionado_ms);
 }
