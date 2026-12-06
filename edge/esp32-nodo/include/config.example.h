@@ -24,14 +24,59 @@
 // tamano del buffer de pubsubclient (bytes); la lectura json ocupa unos 260.
 #define MQTT_BUFFER_BYTES 512
 
-// ---- identidad del nodo: KIT_001, KIT_002 o KIT_003 ----
-#define ID_KIT "KIT_001"
+// ---- identidad del nodo ----
+// vacio: al conectarse al broker el kit toma el primer nombre libre (KIT_001, KIT_002...)
+// y lo guarda; se puede cambiar en el portal. un nombre aqui ("KIT_002") lo fija.
+#define ID_KIT ""
 
 // ---- modo de lectura: 0 = sensores reales, 1 = lecturas simuladas ----
 // este valor lo usa el entorno por defecto de platformio.ini (nodo). los entornos
 // real y simulado lo reemplazan con un build flag, sin editar este archivo.
 #ifndef MODO_SIMULADO
 #define MODO_SIMULADO 0
+#endif
+
+// ---- sensores presentes en el kit (solo modo real): 1 = conectado, 0 = falta ----
+// sin tensiometro, SWT_20cm_cBar se estima desde la humedad a 20 cm con la curva
+// de retencion del contrato. sin el hl-69 de 40 cm, VWC_40cm_% toma la humedad a 20 cm.
+// SENSOR_AUTO: se busca al arrancar (vale para el tensiometro y el ds18b20).
+#ifndef TIENE_TENSIOMETRO
+#define TIENE_TENSIOMETRO SENSOR_AUTO
+#endif
+#ifndef TIENE_HL69_40CM
+#define TIENE_HL69_40CM 1
+#endif
+// sin ds18b20, T_soil_C se estima con el ciclo diario del modo simulado (sin ruido).
+#ifndef TIENE_DS18B20
+#define TIENE_DS18B20 SENSOR_AUTO
+#endif
+
+// ---- portal de configuracion wifi ----
+// manteniendo presionado el boton BOOT (gpio 0) durante BOTON_PORTAL_MS, el nodo
+// crea la red "AndesGrow-{ID_KIT}" con la pagina http://192.168.4.1 para elegir
+// otra red wifi y la ip del fog. lo guardado ahi reemplaza a WIFI_SSID, WIFI_CLAVE
+// y MQTT_HOST. si no hay red configurada, el portal se abre solo al arrancar.
+#define PIN_BOTON_PORTAL 0
+#define BOTON_PORTAL_MS 3000UL
+// segundos que el portal espera antes de cerrarse y reiniciar el nodo.
+#define PORTAL_TIMEOUT_S 300
+// clave wpa2 de la red del portal (8 caracteres o mas). vacia: cada kit genera la suya,
+// la guarda y la muestra en la pantalla al abrir el portal (y por el puerto serie).
+#define AP_CLAVE ""
+
+// ---- pantalla ----
+// PANTALLA_AUTO busca una oled por i2c y, si no hay, usa la lcd. tambien se puede fijar:
+// PANTALLA_NINGUNA, PANTALLA_LCD_SSD1283A (lcd 1,6" 130x130 por spi),
+// PANTALLA_OLED_SH1106 u PANTALLA_OLED_SSD1306 (oled 1,3" 128x64 por i2c).
+// en automatico la oled se trata como sh1106; si su imagen sale corrida 2 pixeles,
+// definir OLED_SSD1306 1.
+// muestra el kit, la red, el envio y la respuesta del fog; con el portal, su red y clave.
+// cableado lcd: sda 23, sck 18, cs 5, a0 16, rst 17, vcc y led a 3v3.
+// cableado oled: sda 25, scl 33, vcc a 3v3. otros pines: PIN_LCD_* y PIN_OLED_*.
+// la lcd usa por defecto los gpio 16 y 17 del tensiometro: si el kit tiene ambos, se
+// usa el tensiometro y la pantalla queda apagada (mover uno con PIN_LCD_* o PIN_HX710B_*).
+#ifndef PANTALLA
+#define PANTALLA PANTALLA_AUTO
 #endif
 
 // ---- pines ----
