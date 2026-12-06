@@ -3,7 +3,7 @@
 Parte serverless del proyecto: siete funciones Lambda (Python 3.12, solo `boto3`)
 detrás de un API Gateway HTTP API, desacopladas con SNS y SQS, con DynamoDB, S3,
 EventBridge y CloudWatch, desplegadas con Terraform en la cuenta propia de AWS
-`205930638888` (región `us-east-1`). Los mensajes,
+`024882962295` (región `us-east-2`). Los mensajes,
 rutas y respuestas siguen `docs/contrato.md`.
 
 ## Estructura
@@ -48,20 +48,21 @@ python -m venv .venv
 ## Despliegue
 
 Requisitos: Terraform 1.11 o superior y AWS CLI con credenciales de la cuenta
-`205930638888` (por ejemplo `aws login` o un perfil en `AWS_PROFILE`). El
+`024882962295` (por ejemplo `aws login` o un perfil en `AWS_PROFILE`). El
 proveedor rechaza credenciales de otra cuenta (`allowed_account_ids`).
 
 ### Preparación (una sola vez por cuenta)
 
 1. Bucket del estado remoto. `backend.tf` guarda el estado en
-   `s3://andesgrow-tfstate-205930638888/dev/terraform.tfstate`, cifrado y con
+   `s3://andesgrow-tfstate-024882962295/dev/terraform.tfstate`, cifrado y con
    bloqueo por archivo `.tflock` (`use_lockfile`, sin tabla de DynamoDB).
    Terraform no crea ese bucket:
 
    ```bash
-   aws s3api create-bucket --bucket andesgrow-tfstate-205930638888 --region us-east-1
-   aws s3api put-bucket-versioning --bucket andesgrow-tfstate-205930638888 --versioning-configuration Status=Enabled
-   aws s3api put-public-access-block --bucket andesgrow-tfstate-205930638888 --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+   aws s3api create-bucket --bucket andesgrow-tfstate-024882962295 --region us-east-2 \
+     --create-bucket-configuration LocationConstraint=us-east-2
+   aws s3api put-bucket-versioning --bucket andesgrow-tfstate-024882962295 --versioning-configuration Status=Enabled
+   aws s3api put-public-access-block --bucket andesgrow-tfstate-024882962295 --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
    ```
 
 2. Claves en SSM. Hay dos y son distintas.
@@ -71,7 +72,7 @@ proveedor rechaza credenciales de otra cuenta (`allowed_account_ids`).
    `terraform.tfvars`. Mínimo 16 caracteres:
 
    ```bash
-   aws ssm put-parameter --region us-east-1 --name /andesgrow/api_key --type SecureString \
+   aws ssm put-parameter --region us-east-2 --name /andesgrow/api_key --type SecureString \
      --value "$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
    ```
 
@@ -86,7 +87,7 @@ proveedor rechaza credenciales de otra cuenta (`allowed_account_ids`).
    y `plan` falla si el parámetro no existe, así que hay que crearla antes:
 
    ```bash
-   aws ssm put-parameter --region us-east-1 --name /andesgrow/admin_key --type SecureString \
+   aws ssm put-parameter --region us-east-2 --name /andesgrow/admin_key --type SecureString \
      --value "$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
    ```
 
