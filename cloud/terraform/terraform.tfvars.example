@@ -1,5 +1,5 @@
 # copia este archivo como terraform.tfvars (esta en .gitignore) y completa los valores.
-# despliegue en la cuenta propia 205930638888, region us-east-1.
+# despliegue en la cuenta propia 024882962295, region us-east-2.
 # las claves no van aqui: terraform las lee de ssm en /andesgrow/api_key (fog) y
 # /andesgrow/admin_key (administracion del control plane).
 
@@ -16,11 +16,11 @@ fog_ids = ["pi-01"]
 
 # bucket s3 del estado de terraform (el mismo de backend.tf). lo usa cicd.tf para
 # permitir que el rol andesgrow-ci-plan cree y borre el .tflock durante el plan
-bucket_estado_tf = "andesgrow-tfstate-205930638888"
+bucket_estado_tf = "andesgrow-tfstate-024882962295"
 
 # opcionales (se muestran los valores por defecto)
-# cuenta_aws          = "205930638888"
-# region              = "us-east-1"
+# cuenta_aws          = "024882962295"
+# region              = "us-east-2"
 # proyecto            = "andesgrow"
 # cors_origenes       = ["*"]
 # retencion_logs_dias = 7

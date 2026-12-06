@@ -80,7 +80,7 @@ ERRORES_DE_LECTURA = (httpx.HTTPError, sqlite3.Error, OSError, ValueError)
 # estado, date, content-type, content-length, connection, apigw-requestid) mas
 # el cuerpo json real del contrato. no se cuenta tls ni tcp porque con
 # keep-alive el saludo se paga una vez y afecta por igual a los dos modos.
-HOST_API_EJEMPLO = "abcdefghij.execute-api.us-east-1.amazonaws.com"
+HOST_API_EJEMPLO = "abcdefghij.execute-api.us-east-2.amazonaws.com"
 LARGO_API_KEY = 32
 CABECERAS_RESPUESTA_BYTES = 180
 RESPUESTA_LECTURA = {"ok": True}

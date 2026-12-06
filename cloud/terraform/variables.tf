@@ -5,7 +5,7 @@
 variable "cuenta_aws" {
   description = "Id de la cuenta de AWS donde se despliega. El proveedor rechaza credenciales de cualquier otra cuenta."
   type        = string
-  default     = "205930638888"
+  default     = "024882962295"
 
   validation {
     condition     = can(regex("^[0-9]{12}$", var.cuenta_aws))
@@ -16,7 +16,7 @@ variable "cuenta_aws" {
 variable "region" {
   description = "Región de AWS. Debe coincidir con la del backend (backend.tf) y con la del parámetro de SSM."
   type        = string
-  default     = "us-east-1"
+  default     = "us-east-2"
 }
 
 variable "proyecto" {
