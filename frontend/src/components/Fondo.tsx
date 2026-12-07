@@ -10,7 +10,7 @@ export function Fondo() {
   return (
     <div aria-hidden="true" className="pointer-events-none fixed inset-0 -z-10">
       <div className="absolute inset-0 bg-[url('/img/fondo-campo.svg')] bg-cover bg-center" />
-      <div className="absolute inset-0 bg-verde-oscuro/60" />
+      <div className="absolute inset-0 bg-verde-oscuro/61" />
     </div>
   );
 }
